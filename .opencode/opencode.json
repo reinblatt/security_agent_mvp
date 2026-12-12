@@ -9,13 +9,13 @@
         "apiKey": "ollama"
       },
       "models": {
-        "qwen3.5:4b": {
-          "name": "Qwen3.5 4B (local)",
-          "limit": { "context": 32768, "output": 8192 }
+        "qwen-16k": {
+          "name": "Qwen3.5 4B 16K (local)",
+          "limit": { "context": 16384, "output": 4096 }
         },
-        "ornith-1.5:9b": {
-          "name": "Ornith 1.5 9B (local)",
-          "limit": { "context": 16384, "output": 8192 }
+        "ornith-16k": {
+          "name": "Ornith 1.5 9B 16K (local)",
+          "limit": { "context": 16384, "output": 4096 }
         }
       }
     }
@@ -29,14 +29,21 @@
     "endpoint-builder": {
       "description": "Builds the Safe Endpoint Agent phase by phase per REBUILD_SPEC.md",
       "mode": "primary",
-      "model": "ollama/ornith-1.5:9b",
+      "model": "ollama/ornith-16k",
+      "temperature": 0.1,
+      "tools": { "write": true, "edit": true, "bash": true, "webfetch": true }
+    },
+    "pickle-builder": {
+      "description": "Cloud version of endpoint-builder using Big Pickle",
+      "mode": "primary",
+      "model": "opencode/big-pickle",
       "temperature": 0.1,
       "tools": { "write": true, "edit": true, "bash": true, "webfetch": true }
     },
     "local-helper": {
       "description": "Runs cargo fmt/clippy/test and the lab suite, summarizes failures, searches code. Never edits security crates (proto, crypto, trust).",
       "mode": "subagent",
-      "model": "ollama/qwen3.5:4b",
+      "model": "ollama/qwen-16k",
       "temperature": 0.2,
       "tools": { "write": false, "edit": false, "bash": true }
     }
