@@ -143,8 +143,10 @@ fn verify(args: &[String], identity: crypto::HybridSecretKey) -> ExitCode {
         tenant_id: policy.tenant_id.clone(),
         env: env.clone(),
     };
-    let seen_path = arg_value(args, "--seen").unwrap_or_else(|| "/var/lib/safe-endpoint/seen.json".into());
-    let audit_path = arg_value(args, "--audit").unwrap_or_else(|| "/var/lib/safe-endpoint/audit.log".into());
+    let seen_path =
+        arg_value(args, "--seen").unwrap_or_else(|| "/var/lib/safe-endpoint/seen.json".into());
+    let audit_path =
+        arg_value(args, "--audit").unwrap_or_else(|| "/var/lib/safe-endpoint/audit.log".into());
     let seen = match SeenSet::open(&seen_path) {
         Ok(s) => s,
         Err(e) => {

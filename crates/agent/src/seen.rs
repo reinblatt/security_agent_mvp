@@ -86,7 +86,7 @@ impl SeenSet {
         let data = serde_json::to_vec(&Persisted {
             entries: self.entries.clone(),
         })
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        .map_err(io::Error::other)?;
         write_atomic_private(&self.path, &data)?;
         self.dirty = false;
         Ok(())

@@ -15,7 +15,10 @@ use ml_dsa::{
     Generate as MlGenerate, Keypair as MlKeypair, SignatureEncoding as MlSignatureEncoding,
     Signer as MlSigner, Verifier as MlVerifier,
 };
-use ml_dsa::{MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey};
+use ml_dsa::{
+    MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use proto::SigAlgorithm;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -129,8 +132,8 @@ impl MlDsa65SecretKey {
     }
 
     pub fn from_seed(seed: &[u8; 32]) -> Self {
-        let s = ml_dsa::Seed::try_from(seed.as_slice())
-            .expect("32-byte seed always fits ML-DSA Seed");
+        let s =
+            ml_dsa::Seed::try_from(seed.as_slice()).expect("32-byte seed always fits ML-DSA Seed");
         Self(MlDsaSigningKey::from_seed(&s))
     }
 
@@ -177,8 +180,8 @@ impl MlDsa65PublicKey {
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
         let enc = ml_dsa::EncodedSignature::<MlDsa65>::try_from(signature)
             .map_err(|_| CryptoError::InvalidSignatureEncoding)?;
-        let sig = MlDsaSignature::<MlDsa65>::decode(&enc)
-            .ok_or(CryptoError::InvalidSignatureEncoding)?;
+        let sig =
+            MlDsaSignature::<MlDsa65>::decode(&enc).ok_or(CryptoError::InvalidSignatureEncoding)?;
         MlVerifier::verify(&self.0, message, &sig)
             .map_err(|_| CryptoError::VerificationFailed("ml-dsa-65"))
     }
@@ -294,8 +297,12 @@ pub fn verify_one(
     signature: &[u8],
 ) -> Result<(), CryptoError> {
     match alg {
-        SigAlgorithm::Ed25519 => Ed25519PublicKey::from_bytes(public_key_bytes)?.verify(message, signature),
-        SigAlgorithm::MlDsa65 => MlDsa65PublicKey::from_bytes(public_key_bytes)?.verify(message, signature),
+        SigAlgorithm::Ed25519 => {
+            Ed25519PublicKey::from_bytes(public_key_bytes)?.verify(message, signature)
+        }
+        SigAlgorithm::MlDsa65 => {
+            MlDsa65PublicKey::from_bytes(public_key_bytes)?.verify(message, signature)
+        }
     }
 }
 
@@ -353,8 +360,7 @@ impl KeyStore for FileKeyStore {
 
         let key = HybridSecretKey::generate();
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| CryptoError::Keystore(e.to_string()))?;
+            std::fs::create_dir_all(parent).map_err(|e| CryptoError::Keystore(e.to_string()))?;
             set_mode(parent, 0o700)?;
         }
         let stored = StoredKey {
@@ -397,7 +403,8 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), CryptoError> {
     }
     #[cfg(not(unix))]
     {
-        let mut f = std::fs::File::create(path).map_err(|e| CryptoError::Keystore(e.to_string()))?;
+        let mut f =
+            std::fs::File::create(path).map_err(|e| CryptoError::Keystore(e.to_string()))?;
         f.write_all(data)
             .map_err(|e| CryptoError::Keystore(e.to_string()))?;
     }

@@ -38,7 +38,10 @@ pub struct RecentChanges {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program).args(args).output().ok()?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
@@ -100,12 +103,7 @@ fn collect_recent_changes() -> RecentChanges {
     let mut c = RecentChanges::default();
     // Debian package history, if present (read-only, best effort).
     if let Ok(log) = std::fs::read_to_string("/var/log/dpkg.log") {
-        c.packages = log
-            .lines()
-            .rev()
-            .take(20)
-            .map(|s| s.to_string())
-            .collect();
+        c.packages = log.lines().rev().take(20).map(|s| s.to_string()).collect();
     }
     if let Ok(inv) = std::fs::read_to_string("/etc/passwd") {
         c.users = inv
@@ -137,7 +135,7 @@ fn hint(symptom: Option<&str>, bundle: &DiagnoseBundle) -> Vec<String> {
     for line in &bundle.resources.disk {
         // df use% is the 5th field.
         if let Some(pct) = line.split_whitespace().nth(4) {
-            if let Some(num) = pct.trim_end_matches('%').parse::<u32>().ok() {
+            if let Ok(num) = pct.trim_end_matches('%').parse::<u32>() {
                 if num >= 90 {
                     hints.push(format!("disk pressure: {line}"));
                 }

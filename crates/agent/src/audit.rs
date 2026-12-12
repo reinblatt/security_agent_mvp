@@ -88,7 +88,8 @@ impl AuditEntry {
     }
 
     pub fn entry_hash(&self) -> [u8; 32] {
-        let bytes = serde_json::to_vec(&self.core()).expect("audit core serialization is infallible");
+        let bytes =
+            serde_json::to_vec(&self.core()).expect("audit core serialization is infallible");
         crypto::sha256(&bytes)
     }
 
@@ -226,8 +227,7 @@ impl AuditLog {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut line = serde_json::to_string(&entry)
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        let mut line = serde_json::to_string(&entry).map_err(io::Error::other)?;
         line.push('\n');
         {
             use std::io::Write;
@@ -262,8 +262,8 @@ impl AuditLog {
 /// Verify sequence numbers, `prev_hash` links, and per-entry hybrid signatures.
 pub fn verify_chain(entries: &[AuditEntry], public: &HybridPublicKey) -> Result<(), AuditError> {
     let mut prev = GENESIS_HASH.to_string();
-    let mut expected_seq = 1u64;
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
+        let expected_seq = index as u64 + 1;
         if entry.seq != expected_seq {
             return Err(AuditError::Sequence {
                 expected: expected_seq,
@@ -279,7 +279,6 @@ pub fn verify_chain(entries: &[AuditEntry], public: &HybridPublicKey) -> Result<
             .verify_hybrid(&AuditEntry::signing_message(&hash), &sigs)
             .map_err(|_| AuditError::BadSignature(entry.seq))?;
         prev = hex::encode(hash);
-        expected_seq += 1;
     }
     Ok(())
 }

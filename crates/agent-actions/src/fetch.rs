@@ -9,6 +9,7 @@ use trust::PolicyBundle;
 pub const MAX_FETCH_BYTES: u64 = 1024 * 1024;
 
 /// Result of a successful fetch.
+#[derive(Debug)]
 pub struct FetchedFile {
     pub path: String,
     pub contents: Vec<u8>,

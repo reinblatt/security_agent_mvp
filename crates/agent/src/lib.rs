@@ -29,7 +29,7 @@ pub struct AgentConfig {
 
 /// Role of a processed job from the agent's point of view.
 pub enum Outcome {
-    Accepted(AcceptedJob),
+    Accepted(Box<AcceptedJob>),
     Refused(Refusal),
 }
 
@@ -99,7 +99,7 @@ impl Processor {
                     job.body.on_behalf_of.as_deref(),
                     &job.approvers,
                 )?;
-                Ok(Outcome::Accepted(job))
+                Ok(Outcome::Accepted(Box::new(job)))
             }
             Err(refusal) => {
                 let parsed: Option<JobBody> = envelope.job_body().ok();

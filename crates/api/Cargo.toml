@@ -5,5 +5,3 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-proto.workspace = true
-trust.workspace = true

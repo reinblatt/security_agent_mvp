@@ -113,8 +113,7 @@ pub fn evaluate(
     if ctx.now > body.expires_at {
         return Err(Refusal::Expired);
     }
-    if body.expires_at <= body.issued_at
-        || body.expires_at - body.issued_at > MAX_JOB_LIFETIME_SECS
+    if body.expires_at <= body.issued_at || body.expires_at - body.issued_at > MAX_JOB_LIFETIME_SECS
     {
         return Err(Refusal::Expired);
     }
@@ -182,8 +181,8 @@ fn verify_approvals(
             return Err(Refusal::ApprovalInvalid);
         }
         // Recompute key id from stored public key to detect metadata mismatch.
-        let pub_bytes = proto::b64_decode(&approver.public_key)
-            .map_err(|_| Refusal::ApprovalInvalid)?;
+        let pub_bytes =
+            proto::b64_decode(&approver.public_key).map_err(|_| Refusal::ApprovalInvalid)?;
         if crypto::key_id(&pub_bytes) != approver.key_id {
             return Err(Refusal::ApprovalInvalid);
         }
@@ -209,8 +208,8 @@ fn verify_approvals(
             .map_err(|_| Refusal::ApprovalInvalid)?;
         let client_data = proto::b64url_decode(&approval.client_data_json)
             .map_err(|_| Refusal::ApprovalInvalid)?;
-        let signature = proto::b64url_decode(&approval.signature)
-            .map_err(|_| Refusal::ApprovalInvalid)?;
+        let signature =
+            proto::b64url_decode(&approval.signature).map_err(|_| Refusal::ApprovalInvalid)?;
 
         let expected = WebAuthnExpectations {
             challenge: &challenge,
@@ -463,7 +462,10 @@ mod tests {
             approver_set: &approver_set,
         };
         let mut seen = SeenSet::open(std::env::temp_dir().join("acc-seen-2.json")).unwrap();
-        assert_eq!(evaluate(&ctx, &env, &mut seen).err(), Some(Refusal::WrongAgent));
+        assert_eq!(
+            evaluate(&ctx, &env, &mut seen).err(),
+            Some(Refusal::WrongAgent)
+        );
     }
 
     #[test]

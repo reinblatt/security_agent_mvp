@@ -373,8 +373,7 @@ impl<'de> Deserialize<'de> for JobBody {
         D: Deserializer<'de>,
     {
         let raw = RawJobBody::deserialize(deserializer)?;
-        let params =
-            ActionParams::from_value(raw.action, raw.params).map_err(de::Error::custom)?;
+        let params = ActionParams::from_value(raw.action, raw.params).map_err(de::Error::custom)?;
         Ok(JobBody {
             job_id: raw.job_id,
             nonce: raw.nonce,

@@ -52,7 +52,11 @@ fn main() -> ExitCode {
             };
             match FileKeyStore::new(&out).load_or_create() {
                 Ok(k) => {
-                    println!("{}", serde_json::to_string_pretty(&keyctl::public_json(&k.public_key())).unwrap());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&keyctl::public_json(&k.public_key()))
+                            .unwrap()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -67,7 +71,11 @@ fn main() -> ExitCode {
             };
             match FileKeyStore::new(&key).load_or_create() {
                 Ok(k) => {
-                    println!("{}", serde_json::to_string_pretty(&keyctl::public_json(&k.public_key())).unwrap());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&keyctl::public_json(&k.public_key()))
+                            .unwrap()
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -85,7 +93,8 @@ fn main() -> ExitCode {
             ) else {
                 return usage();
             };
-            match keyctl::sign_metadata(Path::new(&key), &role, Path::new(&input), Path::new(&out)) {
+            match keyctl::sign_metadata(Path::new(&key), &role, Path::new(&input), Path::new(&out))
+            {
                 Ok(()) => {
                     println!("wrote {out}");
                     ExitCode::SUCCESS

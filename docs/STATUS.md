@@ -1,0 +1,115 @@
+# Safe Endpoint Agent — Implementation Status
+
+**Last updated:** December 2026
+**Spec:** `REBUILD_SPEC.md` (authoritative)
+**Workspace tests:** 56 passing (`cargo test --workspace`)
+**Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
+
+This file records what is actually implemented and verified versus what is
+scaffolded and still requires the Docker/VM lab. It is intentionally conservative:
+a feature is only listed as done when an automated test exercises it.
+
+## Implemented and tested
+
+### `proto` — wire types, canonical bytes (§9.1–9.3)
+- `Envelope` (base64 payload + exact-byte signatures + approvals), `JobBody`,
+  typed `ActionParams` per action, `Action` enum, `Principal`.
+- Signing prefix `b"safe-endpoint/job/v1\n"`; approval challenge
+  `SHA-256(b"safe-endpoint/approve/v1\n" || payload)`.
+- `deny_unknown_fields`, integers only (no floats), `validate_structure`.
+- Canonical bytes are produced once and verified before parsing; the agent
+  rejects payloads whose re-serialization differs (non-canonical input).
+- Tests: 7.
+
+### `crypto` — hybrid signatures + WebAuthn verifier (§6)
+- Hybrid Ed25519 **and** ML-DSA-65 (`aws-lc-rs`/C toolchain unavailable, so the
+  RustCrypto crates are used); both algorithms must verify, duplicates and
+  missing algorithms are rejected.
+- `key_id = hex(SHA-256(public_key))[..16]`.
+- `FileKeyStore` writes with mode `0600` on Unix.
+- Minimal WebAuthn assertion verifier: `rpIdHash`, UP+UV flags, `webauthn.get`,
+  challenge, origin, EdDSA + ES256 over `authData || SHA-256(clientDataJSON)`.
+- Tests: 6.
+
+### `trust` — TUF-style metadata, approver set, policy (§6.3, §9.3)
+- Threshold-signed `SignedMetadata`; threshold counts distinct logical signers,
+  each contributing an Ed25519 and ML-DSA-65 signature.
+- Root rotation: requires old-root threshold, new-root self-signature, strictly
+  higher version, and an unexpired new root.
+- Envelope job-signer verification against current role keys.
+- `ApproverSet` (per-action/env allowlists, rp_id/origin, env thresholds) and
+  `PolicyBundle` (actions, services, files, patch scopes, packages).
+- Tests: 4.
+
+### `signer` — job envelope signing service (§4, §9.1)
+- `JobSigner` signs exact payload bytes with both algorithms; `build_body`
+  generates 128-bit `job_id`/`nonce` and clamps lifetime to ≤ 900 s.
+- Approval objects are attached unmodified.
+- Tests: 2.
+
+### `agent` — acceptance pipeline, replay, audit (§9.4, §13)
+- Full ordered checks: signature → agent/tenant binding → time window →
+  replay (job_id + nonce) → policy/trust versions → local policy →
+  approval (mutating) → parameter validation, with the exact refusal strings
+  (`bad_signature`, `wrong_agent`, `wrong_tenant`, `expired`, `not_yet_valid`,
+  `replay`, `policy_denied`, `approval_missing`, `approval_invalid`,
+  `self_approval`, `param_invalid`).
+- Replay seen-set persisted; survives restart; retention `expires_at + 120`.
+- Hash-chained, agent-signed append-only JSONL audit log (`0600`), with
+  attribution fields (requester, on-behalf-of, approvers, agent, action,
+  result) and chain verification on open (tamper/deletion detected).
+- `.status` CLI: `agent id`, `agent verify`.
+- Tests: 9.
+
+### `agent-actions` — typed, shell-free actions (§10)
+- `fetch_file` (allowlist, 1 MiB cap, symlink rejected via canonicalize +
+  prefix recheck), `restart_service` (allowlist), `inventory`, `diagnose`.
+- Patch engine: pre-checks, snapshot record, argv-only `apt-get`
+  (`--force-confold`/`--force-confdef`, lock timeout) / `dnf`, post-health
+  checks, automatic rollback pinning exact versions (`--allow-downgrades`).
+- `CommandRunner` trait allows deterministic tests without a package manager.
+- Tests: 6.
+
+### `keyctl` — offline ceremony tooling (§6.3, §18)
+- `lab-init` generates a 2-of-3 hybrid root, job-signer, approver-set, policy,
+  audit-checkpoint, module-signer and tls-ca roles plus a simulated EdDSA
+  WebAuthn approver, and writes signed `root.json`, `policy.signed.json`,
+  `approvers.signed.json` and `keys/`. Output is verifiably loadable by `trust`.
+
+### `test-runner` — §15 acceptance suite (lab-independent subset)
+22 integration tests covering: unsigned / unknown-key / stripped-ML-DSA →
+`bad_signature`; wrong agent/tenant; expired and overlong; replay across
+restart; missing/forged/AI/self/wrong-challenge/no-UV/wrong-origin approvals;
+valid human approval accepts; **compromised-control-plane drill** (attacker
+controls signer + DB but cannot forge a human assertion); non-allowlisted
+service → `policy_denied` and audited; `fetch_file` allowlist + symlink;
+patch scope/CVE parameter validation; audit attribution + tamper detection;
+`keyctl lab-init` metadata verification.
+
+Total workspace tests: **56** (7 + 6 + 4 + 2 + 9 + 6 + 22).
+
+## Scaffolded — requires lab / later phases
+
+These crates and directories are placeholders; they compile but contain no
+behavior yet. They correspond to spec phases not implementable in this
+environment (no C/aws-lc toolchain, no Docker/VMs, no TUF/WASM setup):
+
+- `crates/ingest` (Phase 2): mTLS 1.3 server, `/enroll`, `/agent/renew`,
+  SAN-derived identity, hybrid KEM enforcement, token lifecycle.
+- `crates/api` (Phase 4): RBAC, jobs, MCP tools, NVD/catalog, Postgres/SQLite.
+- `crates/pki` (Phase 2): CA/intermediate/server/agent cert issuance from CSRs.
+- `crates/console` (Phase 4/5): Rust→WASM approval UI with strict CSP.
+- `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
+- `.github/workflows/ci.yml` (Phase 0): needs a CI runner with the toolchain;
+  the equivalent gates pass locally (`fmt`, `clippy -D warnings`, `test`).
+- Not yet: TLS transport with `X25519MLKEM768` + SPKI pinning (requires
+  aws-lc-rs), TUF (`tough`) module/agent updates, WASM sandbox, WebAuthn
+  end-to-end against a real authenticator, VM snapshot rollback, NVD data.
+
+## Notes
+
+- `Cargo.toml` keeps a workspace dependency catalog for upcoming phases; cargo
+  emits `unused workspace dependency` notes for entries not yet consumed. These
+  are informational and do not fail `clippy -D warnings` (exit code 0).
+- ML-DSA signing is stack-heavy in debug builds; the `ml-dsa` `alloc` feature is
+  enabled to avoid test-thread stack overflows.

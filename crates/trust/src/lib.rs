@@ -181,7 +181,8 @@ impl RoleKeys {
                     && proto::b64_decode(&s.sig)
                         .ok()
                         .map(|sig| {
-                            crypto::verify_one(SigAlgorithm::Ed25519, &ed_pub, message, &sig).is_ok()
+                            crypto::verify_one(SigAlgorithm::Ed25519, &ed_pub, message, &sig)
+                                .is_ok()
                         })
                         .unwrap_or(false)
             });
@@ -199,7 +200,10 @@ impl RoleKeys {
                     && s.key_id == ml_id
                     && proto::b64_decode(&s.sig)
                         .ok()
-                        .map(|sig| crypto::verify_one(SigAlgorithm::MlDsa65, &ml_pub, message, &sig).is_ok())
+                        .map(|sig| {
+                            crypto::verify_one(SigAlgorithm::MlDsa65, &ml_pub, message, &sig)
+                                .is_ok()
+                        })
                         .unwrap_or(false)
             });
             if ml_ok {
@@ -209,7 +213,12 @@ impl RoleKeys {
         valid
     }
 
-    pub fn verify(&self, role: &str, message: &[u8], sigs: &[MetadataSignature]) -> Result<(), TrustError> {
+    pub fn verify(
+        &self,
+        role: &str,
+        message: &[u8],
+        sigs: &[MetadataSignature],
+    ) -> Result<(), TrustError> {
         let have = self.count_valid(role, message, sigs);
         if self.threshold == 0 || have < self.threshold {
             return Err(TrustError::Threshold {
@@ -285,7 +294,11 @@ impl Trust {
     /// Accept a root update only if it is signed by a threshold of the *current*
     /// root, self-signed by a threshold of the *new* root, has a strictly higher
     /// version, and is unexpired.
-    pub fn accept_root_update(&mut self, update: &SignedMetadata, now: i64) -> Result<(), TrustError> {
+    pub fn accept_root_update(
+        &mut self,
+        update: &SignedMetadata,
+        now: i64,
+    ) -> Result<(), TrustError> {
         let new_root: RootMetadata = update.parse()?;
         if now > new_root.expires_at {
             return Err(TrustError::Expired);
@@ -306,7 +319,11 @@ impl Trust {
     }
 
     /// Verify a role's metadata against the current root and return its payload.
-    pub fn verify_role_metadata(&self, role: &str, signed: &SignedMetadata) -> Result<Vec<u8>, TrustError> {
+    pub fn verify_role_metadata(
+        &self,
+        role: &str,
+        signed: &SignedMetadata,
+    ) -> Result<Vec<u8>, TrustError> {
         let keys = self.root.role(role)?;
         keys.verify(role, &signed.message()?, &signed.signatures)?;
         signed.payload_bytes()
@@ -324,7 +341,10 @@ impl Trust {
 
     /// Verify the job-envelope signatures for role `job-signer` (§9.4 step 1).
     /// Returns the exact payload bytes that were signed.
-    pub fn verify_envelope_job_signatures(&self, envelope: &Envelope) -> Result<Vec<u8>, TrustError> {
+    pub fn verify_envelope_job_signatures(
+        &self,
+        envelope: &Envelope,
+    ) -> Result<Vec<u8>, TrustError> {
         envelope
             .check_version()
             .map_err(|e| TrustError::Malformed(e.to_string()))?;
@@ -372,14 +392,14 @@ pub struct Approver {
 
 impl Approver {
     pub fn webauthn_key(&self) -> Result<crypto::WebAuthnPublicKey, TrustError> {
-        let bytes = proto::b64_decode(&self.public_key).map_err(|e| TrustError::Base64(e.to_string()))?;
+        let bytes =
+            proto::b64_decode(&self.public_key).map_err(|e| TrustError::Base64(e.to_string()))?;
         crypto::WebAuthnPublicKey::from_alg_and_bytes(&self.alg, &bytes)
             .map_err(|e| TrustError::Malformed(e.to_string()))
     }
 
     pub fn may_approve(&self, action: Action, env: &str) -> bool {
-        self.actions.contains(&action)
-            && (self.envs.iter().any(|e| e == "*" || e == env))
+        self.actions.contains(&action) && (self.envs.iter().any(|e| e == "*" || e == env))
     }
 }
 
@@ -478,7 +498,10 @@ mod tests {
             ROLE_ROOT.to_string(),
             RoleKeys {
                 threshold,
-                keys: keys.iter().map(|k| RoleKey::from_hybrid(&k.public_key())).collect(),
+                keys: keys
+                    .iter()
+                    .map(|k| RoleKey::from_hybrid(&k.public_key()))
+                    .collect(),
             },
         );
         let root = RootMetadata {
@@ -536,22 +559,31 @@ mod tests {
 
         // Lower version rejected.
         let stale = root_for(&[&old], 1, 1);
-        assert!(matches!(trust.accept_root_update(&stale, 1_700_000_000), Err(TrustError::StaleRoot { .. })));
+        assert!(matches!(
+            trust.accept_root_update(&stale, 1_700_000_000),
+            Err(TrustError::StaleRoot { .. })
+        ));
 
         // Update must be signed by OLD root. Sign v2 with only the new key -> fails.
         let not_by_old = root_for(&[&new], 1, 2);
-        assert!(trust.accept_root_update(&not_by_old, 1_700_000_000).is_err());
+        assert!(trust
+            .accept_root_update(&not_by_old, 1_700_000_000)
+            .is_err());
 
         // Proper TUF rotation: new root signed by old AND self-signed by new.
         let mut roles = BTreeMap::new();
-        roles.insert(ROLE_ROOT.to_string(), RoleKeys::single_hybrid(&new.public_key()));
+        roles.insert(
+            ROLE_ROOT.to_string(),
+            RoleKeys::single_hybrid(&new.public_key()),
+        );
         let new_root = RootMetadata {
             version: 2,
             expires_at: 4_000_000_000,
             roles,
             tls_spki_pins: vec!["bb".into()],
         };
-        let signed = SignedMetadata::sign(&new_root, ROLE_ROOT, &[old.clone(), new.clone()]).unwrap();
+        let signed =
+            SignedMetadata::sign(&new_root, ROLE_ROOT, &[old.clone(), new.clone()]).unwrap();
         trust.accept_root_update(&signed, 1_700_000_000).unwrap();
         assert_eq!(trust.root().version, 2);
         assert_eq!(trust.root().tls_spki_pins(), &["bb".to_string()]);

@@ -7,9 +7,9 @@
 //! `jobbody.json` is a canonical `JobBody` (the same JSON the API constructs).
 //! Output is the signed envelope JSON on stdout.
 
+use crypto::KeyStore;
 use proto::JobBody;
 use signer::JobSigner;
-use crypto::KeyStore;
 use std::process::ExitCode;
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {

@@ -107,7 +107,11 @@ fn apt_safe_opts() -> Vec<String> {
 
 /// Plan the package-manager invocations for a scope. `explicit` restricts the
 /// operation to specific packages (used by `apply_patch`).
-pub fn plan(manager: PackageManager, scope: PatchScope, explicit: Option<&[String]>) -> Vec<CommandSpec> {
+pub fn plan(
+    manager: PackageManager,
+    scope: PatchScope,
+    explicit: Option<&[String]>,
+) -> Vec<CommandSpec> {
     match manager {
         PackageManager::Apt => {
             let mut args = apt_safe_opts();
@@ -155,10 +159,23 @@ pub fn plan(manager: PackageManager, scope: PatchScope, explicit: Option<&[Strin
     }
 }
 
-fn list_installed(runner: &dyn CommandRunner, manager: PackageManager) -> Result<Vec<PackageVersion>, ActionError> {
+fn list_installed(
+    runner: &dyn CommandRunner,
+    manager: PackageManager,
+) -> Result<Vec<PackageVersion>, ActionError> {
     let out = match manager {
-        PackageManager::Apt => runner.run("dpkg-query", &["-W".into(), "-f=${Package} ${Version}\n".into()])?,
-        PackageManager::Dnf => runner.run("rpm", &["-qa".into(), "--qf".into(), "%{NAME} %{VERSION}-%{RELEASE}\n".into()])?,
+        PackageManager::Apt => runner.run(
+            "dpkg-query",
+            &["-W".into(), "-f=${Package} ${Version}\n".into()],
+        )?,
+        PackageManager::Dnf => runner.run(
+            "rpm",
+            &[
+                "-qa".into(),
+                "--qf".into(),
+                "%{NAME} %{VERSION}-%{RELEASE}\n".into(),
+            ],
+        )?,
     };
     Ok(out
         .lines()
@@ -319,10 +336,16 @@ mod tests {
 
     impl CommandRunner for RecordingRunner {
         fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError> {
-            self.calls.borrow_mut().push((program.to_string(), args.to_vec()));
+            self.calls
+                .borrow_mut()
+                .push((program.to_string(), args.to_vec()));
             match program {
                 "dpkg-query" => Ok("nginx 1.24.0\nopenssl 3.0.2\n".into()),
-                "systemctl" => Ok(if self.health_active { "active\n".into() } else { "failed\n".into() }),
+                "systemctl" => Ok(if self.health_active {
+                    "active\n".into()
+                } else {
+                    "failed\n".into()
+                }),
                 _ => Ok(String::new()),
             }
         }
@@ -333,11 +356,11 @@ mod tests {
         let cmds = plan(PackageManager::Apt, PatchScope::All, None);
         let cmd = &cmds[0];
         assert_eq!(cmd.program, "apt-get");
-        assert!(!cmd.args.iter().any(|a| a == "-c" || a == "sh" || a == "bash"));
-        assert!(cmd
+        assert!(!cmd
             .args
             .iter()
-            .any(|a| a.contains("--force-confold")));
+            .any(|a| a == "-c" || a == "sh" || a == "bash"));
+        assert!(cmd.args.iter().any(|a| a.contains("--force-confold")));
     }
 
     #[test]
@@ -390,8 +413,7 @@ mod tests {
         let snap = create_snapshot(&runner, PackageManager::Apt, &dir).unwrap();
         let path = dir.join(format!("{}.json", snap.snapshot_id));
         assert!(path.exists());
-        let back: SnapshotRecord =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let back: SnapshotRecord = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(back.packages.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

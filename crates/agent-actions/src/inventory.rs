@@ -38,7 +38,10 @@ pub struct User {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program).args(args).output().ok()?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
@@ -47,13 +50,13 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
 }
 
 pub fn collect() -> Inventory {
-    let mut inv = Inventory::default();
-    inv.os = collect_os();
-    inv.packages = collect_packages();
-    inv.listening_ports = collect_ports();
-    inv.users = collect_users();
-    inv.services = collect_services();
-    inv
+    Inventory {
+        os: collect_os(),
+        packages: collect_packages(),
+        listening_ports: collect_ports(),
+        users: collect_users(),
+        services: collect_services(),
+    }
 }
 
 fn collect_os() -> OsInfo {
@@ -76,10 +79,7 @@ fn collect_os() -> OsInfo {
 
 fn collect_packages() -> Vec<Package> {
     // Debian family.
-    if let Some(out) = run(
-        "dpkg-query",
-        &["-W", "-f=${Package} ${Version}\n"],
-    ) {
+    if let Some(out) = run("dpkg-query", &["-W", "-f=${Package} ${Version}\n"]) {
         return parse_packages(&out);
     }
     // RHEL family.

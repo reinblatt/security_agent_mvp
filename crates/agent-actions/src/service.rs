@@ -43,7 +43,9 @@ pub fn restart_service(policy: &PolicyBundle, name: &str) -> Result<RestartResul
             program: "systemctl".into(),
             message: e.to_string(),
         })?;
-    let detail = String::from_utf8_lossy(&active_out.stdout).trim().to_string();
+    let detail = String::from_utf8_lossy(&active_out.stdout)
+        .trim()
+        .to_string();
     Ok(RestartResult {
         service: name.to_string(),
         restarted: true,

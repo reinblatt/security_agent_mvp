@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use trust::{
-    Approver, ApproverSet, PolicyBundle, RoleKey, RoleKeys, RootMetadata, SignedMetadata, ROLE_APPROVER_SET,
-    ROLE_AUDIT_CHECKPOINT, ROLE_JOB_SIGNER, ROLE_MODULE_SIGNER, ROLE_POLICY, ROLE_ROOT, ROLE_TLS_CA,
+    Approver, ApproverSet, PolicyBundle, RoleKey, RoleKeys, RootMetadata, SignedMetadata,
+    ROLE_APPROVER_SET, ROLE_AUDIT_CHECKPOINT, ROLE_JOB_SIGNER, ROLE_MODULE_SIGNER, ROLE_POLICY,
+    ROLE_ROOT, ROLE_TLS_CA,
 };
 
 #[derive(Debug, Error)]
@@ -119,7 +120,10 @@ pub fn lab_init(dir: &Path) -> Result<LabLayout, KeyctlError> {
         ROLE_ROOT.to_string(),
         RoleKeys {
             threshold: 2,
-            keys: root_keys.iter().map(|k| RoleKey::from_hybrid(&k.public_key())).collect(),
+            keys: root_keys
+                .iter()
+                .map(|k| RoleKey::from_hybrid(&k.public_key()))
+                .collect(),
         },
     );
     for (role, key) in [
@@ -215,8 +219,8 @@ pub fn sign_metadata(
     output: &Path,
 ) -> Result<(), KeyctlError> {
     let key = load_key(key_path)?;
-    let payload: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(input)?).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let payload: serde_json::Value = serde_json::from_slice(&std::fs::read(input)?)
+        .map_err(|e| KeyctlError::Serde(e.to_string()))?;
     let signed = SignedMetadata::sign(&payload, role, &[key])
         .map_err(|e| KeyctlError::Trust(e.to_string()))?;
     write_json(output, &signed)

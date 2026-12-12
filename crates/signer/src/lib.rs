@@ -6,9 +6,7 @@
 //! free apart from the small test/CLI helpers; production runs it behind
 //! internal mTLS with an HSM/KMS-backed key.
 
-use proto::{
-    b64_encode, ActionParams, Envelope, EnvelopeSignature, JobBody, ROLE_JOB_SIGNER,
-};
+use proto::{b64_encode, ActionParams, Envelope, EnvelopeSignature, JobBody, ROLE_JOB_SIGNER};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -53,8 +51,7 @@ impl JobSigner {
         if self.keys.is_empty() {
             return Err(SignerError::NoKeys);
         }
-        body.validate_structure()
-            .map_err(SignerError::InvalidJob)?;
+        body.validate_structure().map_err(SignerError::InvalidJob)?;
         // Defense in depth: params variant must match the declared action.
         if body.params.action() != body.action {
             return Err(SignerError::InvalidJob("param_invalid"));
@@ -82,6 +79,7 @@ impl JobSigner {
 
     /// Build a `JobBody` with fresh random 128-bit `job_id`/`nonce`, clamped to a
     /// legal lifetime. This is the server-side constructor, not a client API.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_body(
         tenant_id: &str,
         agent_id: &str,
@@ -112,8 +110,7 @@ impl JobSigner {
             policy_version,
             trust_version,
         };
-        body.validate_structure()
-            .map_err(SignerError::InvalidJob)?;
+        body.validate_structure().map_err(SignerError::InvalidJob)?;
         Ok(body)
     }
 }
