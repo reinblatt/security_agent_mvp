@@ -20,6 +20,12 @@ use thiserror::Error;
 mod checkpoint;
 pub use checkpoint::{merkle_root, AuditCheckpoint, SignedCheckpoint, CHECKPOINT_SIGNING_PREFIX};
 
+mod rollout;
+pub use rollout::{
+    agent_bucket_permille, error_rate_permille, should_halt_canary, Ring, RolloutDecision,
+    RolloutPlan, TargetKind, TargetRelease, TargetsMetadata,
+};
+
 /// Domain separation prefix for all metadata signatures.
 pub const META_SIGNING_PREFIX: &[u8] = b"safe-endpoint/meta/v1\n";
 

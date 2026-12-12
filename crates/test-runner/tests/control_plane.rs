@@ -124,3 +124,101 @@ fn vuln_to_patch_candidate_flow() {
     assert!(req.mutating);
     assert_eq!(req.state_after_policy, JobState::AwaitingApproval);
 }
+
+#[test]
+fn staged_rollout_and_kill_switch() {
+    use std::collections::BTreeMap;
+    use trust::{
+        Ring, RoleKeys, RolloutDecision, RolloutPlan, RootMetadata, SignedMetadata, TargetKind,
+        TargetRelease, TargetsMetadata, ROLE_MODULE_SIGNER, ROLE_ROOT,
+    };
+
+    let root_key = crypto::HybridSecretKey::generate();
+    let module_key = crypto::HybridSecretKey::generate();
+
+    let mut roles = BTreeMap::new();
+    roles.insert(
+        ROLE_ROOT.to_string(),
+        RoleKeys::single_hybrid(&root_key.public_key()),
+    );
+    roles.insert(
+        ROLE_MODULE_SIGNER.to_string(),
+        RoleKeys::single_hybrid(&module_key.public_key()),
+    );
+    let root = RootMetadata {
+        version: 1,
+        expires_at: 4_102_444_800,
+        roles,
+        tls_spki_pins: vec![],
+    };
+    let signed_root = SignedMetadata::sign(&root, ROLE_ROOT, &[root_key]).unwrap();
+    let trust = trust::Trust::new(&signed_root, 1_700_000_000).unwrap();
+
+    let release = |version: &str, ring: Ring, revoked: bool| TargetRelease {
+        name: "safe-endpoint-agent".into(),
+        version: version.into(),
+        sha256: "aa".repeat(32),
+        length: 1024,
+        kind: TargetKind::Agent,
+        ring,
+        revoked,
+    };
+
+    // Canary cohort (all agents) receives 1.2.0.
+    let canary_plan = RolloutPlan {
+        canary_permille: 1000,
+        staged_permille: 1000,
+        canary_halt_permille: 20,
+    };
+    let meta = TargetsMetadata {
+        version: 1,
+        expires_at: 4_102_444_800,
+        plan: canary_plan,
+        releases: vec![release("1.2.0", Ring::Canary, false)],
+    };
+    let signed = meta.sign(std::slice::from_ref(&module_key)).unwrap();
+    let verified = trust.targets_metadata(&signed).unwrap();
+    assert_eq!(
+        verified.select(TargetKind::Agent, "safe-endpoint-agent", "AGENT", "1.1.0"),
+        RolloutDecision::Update(release("1.2.0", Ring::Canary, false))
+    );
+
+    // Stable agents never see the canary build.
+    let stable_plan = RolloutPlan {
+        canary_permille: 0,
+        staged_permille: 0,
+        canary_halt_permille: 20,
+    };
+    let stable = TargetsMetadata {
+        version: 1,
+        expires_at: 4_102_444_800,
+        plan: stable_plan,
+        releases: vec![release("1.2.0", Ring::Canary, false)],
+    };
+    assert_eq!(
+        stable.select(TargetKind::Agent, "safe-endpoint-agent", "AGENT", "1.1.0"),
+        RolloutDecision::UpToDate
+    );
+
+    // Kill switch: revoking 1.2.0 forces a rollback for anyone running it.
+    let halted = TargetsMetadata {
+        version: 2,
+        expires_at: 4_102_444_800,
+        plan: RolloutPlan {
+            canary_permille: 1000,
+            staged_permille: 1000,
+            canary_halt_permille: 20,
+        },
+        releases: vec![release("1.2.0", Ring::Canary, true)],
+    };
+    let signed = halted.sign(&[module_key]).unwrap();
+    let verified = trust.targets_metadata(&signed).unwrap();
+    assert_eq!(
+        verified.select(TargetKind::Agent, "safe-endpoint-agent", "AGENT", "1.2.0"),
+        RolloutDecision::Rollback
+    );
+
+    // Canary auto-halt trips above the threshold.
+    assert!(trust::should_halt_canary(3, 100, 20));
+    assert!(!trust::should_halt_canary(1, 100, 20));
+}

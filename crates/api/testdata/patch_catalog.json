@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "generated_at": 1730000000,
+  "patches": [
+    {
+      "cve_id": "CVE-2024-0001",
+      "package": "openssl",
+      "fixed_version": "3.0.5",
+      "hot_patch": false,
+      "reboot_required": true
+    },
+    {
+      "cve_id": "CVE-2024-0001",
+      "package": "openssl",
+      "fixed_version": "3.0.6",
+      "hot_patch": true,
+      "reboot_required": false
+    },
+    {
+      "cve_id": "CVE-2024-0002",
+      "package": "libfoo",
+      "fixed_version": "1.5.0",
+      "hot_patch": false,
+      "reboot_required": false
+    }
+  ]
+}

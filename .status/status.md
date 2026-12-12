@@ -8,7 +8,7 @@
 The security core is implemented and verified by automated tests. Server/lab
 scaffolding remains for later phases.
 
-- **Tests:** 86 passing (`cargo test --workspace`)
+- **Tests:** 98 passing (`cargo test --workspace`)
 - **Lint:** `cargo clippy --workspace --all-targets -- -D warnings` → exit 0
 
 ### Done
@@ -16,7 +16,7 @@ scaffolding remains for later phases.
 - `proto`: signed envelope types, canonical bytes, typed params (7 tests)
 - `crypto`: hybrid Ed25519 + ML-DSA-65, keystore, WebAuthn verifier (6 tests)
 - `trust`: threshold metadata, root rotation, approver set, policy, audit
-  checkpoints / Merkle roots (8 tests)
+  checkpoints / Merkle roots, signed targets + staged rollout / kill switch (19 tests)
 - `signer`: envelope signing with both algorithms (2 tests)
 - `agent`: §9.4 acceptance pipeline, replay set, hash-chained audit (9 tests)
 - `agent-actions`: inventory/diagnose/fetch/restart/patch+rollback (6 tests)
@@ -24,13 +24,14 @@ scaffolding remains for later phases.
   tool registry, CVE matching + patch catalog (24 tests)
 - `keyctl`: offline ceremony / `lab-init` fixture generation
 - `test-runner`: 22 §15 acceptance tests including the compromised-control-plane
-  drill and audit tamper detection, plus 2 control-plane domain tests
+  drill and audit tamper detection, plus 3 control-plane domain tests
 
 ### Remaining (requires lab / later phases)
 
 - `ingest` (mTLS, enrollment), `api` HTTP/DB layer, `pki`, `console` (WASM)
 - TLS transport with `X25519MLKEM768` + SPKI pinning (needs aws-lc-rs)
-- TUF (`tough`) updates, WASM sandbox, WebAuthn end-to-end, VM patch/rollback,
-  NVD seed ingestion, Docker/VM lab and hosted CI runner
+- `tough` artifact fetching (signed rollout decisions exist), WASM sandbox,
+  WebAuthn end-to-end, VM patch/rollback, NVD seed ingestion, Docker/VM lab,
+  hosted CI runner
 
 See `docs/STATUS.md` for the full, test-backed breakdown.

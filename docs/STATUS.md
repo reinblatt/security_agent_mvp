@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 86 passing (`cargo test --workspace`)
+**Workspace tests:** 98 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -42,7 +42,12 @@ a feature is only listed as done when an automated test exercises it.
 - Audit checkpoints (§13): Merkle root over head hashes (odd promotion,
   domain-separated empty root), hybrid-signed `AuditCheckpoint`, verification
   under the `audit-checkpoint` role with threshold enforcement.
-- Tests: 8.
+- Signed targets + staged rollout (§11, §16 Phase 7): `TargetsMetadata` signed
+  under the `module-signer` role, deterministic per-agent buckets
+  (canary→staged→stable), forward-only selection, `revoked` release as the
+  fleet-wide kill switch (triggers `Rollback`), and canary auto-halt from an
+  error-rate threshold.
+- Tests: 19.
 
 ### `signer` — job envelope signing service (§4, §9.1)
 - `JobSigner` signs exact payload bytes with both algorithms; `build_body`
@@ -87,8 +92,9 @@ valid human approval accepts; **compromised-control-plane drill** (attacker
 controls signer + DB but cannot forge a human assertion); non-allowlisted
 service → `policy_denied` and audited; `fetch_file` allowlist + symlink;
 patch scope/CVE parameter validation; audit attribution + tamper detection;
-`keyctl lab-init` metadata verification. Two further tests exercise the
-control-plane domain (propose → approve → dispatch; vuln → patch candidate).
+`keyctl lab-init` metadata verification. Three further tests exercise the
+control-plane domain (propose → approve → dispatch; vuln → patch candidate;
+signed staged rollout + kill-switch rollback).
 
 ### `api` — control-plane domain logic (§9.5, §12.1–12.3)
 - `jobs`: the full lifecycle state machine. Read-only skips `proposed`→
@@ -104,9 +110,9 @@ control-plane domain (propose → approve → dispatch; vuln → patch candidate
   lowest-fix selection, severity ranking, and patch-catalog selection that
   prefers hot patches, avoids reboot, never downgrades, and yields typed
   `apply_patch` params.
-- Tests: 24 (plus the 2 integration tests above).
+- Tests: 24 (plus the 3 integration tests above).
 
-Total workspace tests: **86** (7 + 6 + 8 + 2 + 9 + 6 + 24 + 22 + 2).
+Total workspace tests: **98** (7 + 6 + 19 + 2 + 9 + 6 + 24 + 22 + 3).
 
 ## Scaffolded — requires lab / later phases
 
@@ -126,8 +132,9 @@ TUF/WASM setup):
 - `.github/workflows/ci.yml` (Phase 0): needs a CI runner with the toolchain;
   the equivalent gates pass locally (`fmt`, `clippy -D warnings`, `test`).
 - Not yet: TLS transport with `X25519MLKEM768` + SPKI pinning (requires
-  aws-lc-rs), TUF (`tough`) module/agent updates, WASM sandbox, WebAuthn
-  end-to-end against a real authenticator, VM snapshot rollback.
+  aws-lc-rs); `tough`-based artifact fetching (signed targets + rollout
+  decisions exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real
+  authenticator; VM snapshot rollback.
 
 ## Notes
 

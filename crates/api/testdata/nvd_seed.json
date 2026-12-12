@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "generated_at": 1730000000,
+  "cves": [
+    {
+      "id": "CVE-2024-0001",
+      "cvss_x10": 99,
+      "severity": "critical",
+      "affects": [
+        { "package": "openssl", "introduced": "3.0.0", "fixed": "3.0.5" }
+      ]
+    },
+    {
+      "id": "CVE-2024-0002",
+      "cvss_x10": 75,
+      "severity": "high",
+      "affects": [
+        { "package": "libfoo", "introduced": "1.0.0", "fixed": "1.5.0" }
+      ]
+    },
+    {
+      "id": "CVE-2023-9999",
+      "cvss_x10": 35,
+      "severity": "low",
+      "affects": [
+        { "package": "bash", "introduced": "5.2.0", "fixed": "5.2.10" }
+      ]
+    }
+  ]
+}

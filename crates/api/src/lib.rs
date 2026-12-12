@@ -7,16 +7,19 @@
 //! * [`rbac`] — per-tool/per-env permissions with the "AI can never approve"
 //!   invariant;
 //! * [`mcp`] — the typed MCP tool registry and request shaping;
-//! * [`vuln`] — CVE matching and patch-catalog selection.
+//! * [`vuln`] — CVE matching and patch-catalog selection;
+//! * [`nvd`] — offline NVD seed and patch-catalog loading/validation.
 //!
 //! The HTTP server, persistence, signer calls and console are wired in later
 //! phases; keeping this logic pure makes it exhaustively unit-testable.
 
 pub mod jobs;
 pub mod mcp;
+pub mod nvd;
 pub mod rbac;
 pub mod vuln;
 
 pub use jobs::{Job, JobError, JobState, Transition};
 pub use mcp::{McpError, ToolRequest, ToolSpec};
+pub use nvd::{NvdSeed, PatchCatalog, SeedError};
 pub use rbac::{Permission, Rbac, RbacError};
