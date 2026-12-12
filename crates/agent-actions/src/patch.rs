@@ -1,0 +1,398 @@
+//! `patch_host` / `apply_patch` / `rollback_patch` (§10.1).
+//!
+//! All package-manager commands are constructed as explicit `argv` vectors (no
+//! shell) and executed through a [`CommandRunner`], which makes the exact
+//! command line testable and auditable. A snapshot of installed package versions
+//! is recorded before applying so a failed health check can be rolled back.
+
+use crate::ActionError;
+use proto::PatchScope;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use trust::PolicyBundle;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageManager {
+    Apt,
+    Dnf,
+}
+
+impl PackageManager {
+    pub fn detect() -> Option<Self> {
+        if Path::new("/usr/bin/apt-get").exists() || Path::new("/usr/bin/apt").exists() {
+            Some(PackageManager::Apt)
+        } else if Path::new("/usr/bin/dnf").exists() {
+            Some(PackageManager::Dnf)
+        } else {
+            None
+        }
+    }
+
+    pub fn program(self) -> &'static str {
+        match self {
+            PackageManager::Apt => "apt-get",
+            PackageManager::Dnf => "dnf",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageVersion {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshotRecord {
+    pub snapshot_id: String,
+    pub created_at: i64,
+    pub manager: PackageManager,
+    pub packages: Vec<PackageVersion>,
+    /// Paths of config files captured for restore (best effort).
+    pub configs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PatchReport {
+    pub snapshot_id: String,
+    pub commands: Vec<CommandSpec>,
+    pub health_ok: bool,
+    pub rolled_back: bool,
+    pub reboot_required: bool,
+}
+
+/// Abstraction so tests can capture argv without executing anything.
+pub trait CommandRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError>;
+}
+
+pub struct SystemRunner;
+
+impl CommandRunner for SystemRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError> {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| ActionError::Command {
+                program: program.to_string(),
+                message: e.to_string(),
+            })?;
+        if !out.status.success() {
+            return Err(ActionError::Command {
+                program: program.to_string(),
+                message: String::from_utf8_lossy(&out.stderr).to_string(),
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+}
+
+fn apt_safe_opts() -> Vec<String> {
+    vec![
+        "-o".into(),
+        "Dpkg::Options::=--force-confold".into(),
+        "-o".into(),
+        "Dpkg::Options::=--force-confdef".into(),
+        "-o".into(),
+        "DPkg::Lock::Timeout=120".into(),
+    ]
+}
+
+/// Plan the package-manager invocations for a scope. `explicit` restricts the
+/// operation to specific packages (used by `apply_patch`).
+pub fn plan(manager: PackageManager, scope: PatchScope, explicit: Option<&[String]>) -> Vec<CommandSpec> {
+    match manager {
+        PackageManager::Apt => {
+            let mut args = apt_safe_opts();
+            args.push("-y".into());
+            match (scope, explicit) {
+                (_, Some(pkgs)) => {
+                    args.push("install".into());
+                    args.push("--only-upgrade".into());
+                    args.extend(pkgs.iter().cloned());
+                }
+                (PatchScope::Security, None) => {
+                    // apt has no native security-only upgrade; the lab mirror
+                    // restricts available upgrades. Documented approximation.
+                    args.push("upgrade".into());
+                }
+                (PatchScope::All, None) => {
+                    args.push("upgrade".into());
+                }
+            }
+            vec![CommandSpec {
+                program: "apt-get".into(),
+                args,
+            }]
+        }
+        PackageManager::Dnf => {
+            let mut args = vec!["-y".to_string()];
+            match (scope, explicit) {
+                (_, Some(pkgs)) => {
+                    args.push("install".into());
+                    args.extend(pkgs.iter().cloned());
+                }
+                (PatchScope::Security, None) => {
+                    args.push("--security".into());
+                    args.push("update".into());
+                }
+                (PatchScope::All, None) => {
+                    args.push("update".into());
+                }
+            }
+            vec![CommandSpec {
+                program: "dnf".into(),
+                args,
+            }]
+        }
+    }
+}
+
+fn list_installed(runner: &dyn CommandRunner, manager: PackageManager) -> Result<Vec<PackageVersion>, ActionError> {
+    let out = match manager {
+        PackageManager::Apt => runner.run("dpkg-query", &["-W".into(), "-f=${Package} ${Version}\n".into()])?,
+        PackageManager::Dnf => runner.run("rpm", &["-qa".into(), "--qf".into(), "%{NAME} %{VERSION}-%{RELEASE}\n".into()])?,
+    };
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let name = it.next()?.to_string();
+            let version = it.next().unwrap_or("").to_string();
+            Some(PackageVersion { name, version })
+        })
+        .collect())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn snapshot_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:x}-{:x}", std::process::id(), nanos)
+}
+
+/// Capture the current package versions to a 0600 JSON file under `dir`.
+pub fn create_snapshot(
+    runner: &dyn CommandRunner,
+    manager: PackageManager,
+    dir: &Path,
+) -> Result<SnapshotRecord, ActionError> {
+    let packages = list_installed(runner, manager)?;
+    let record = SnapshotRecord {
+        snapshot_id: snapshot_id(),
+        created_at: now_secs(),
+        manager,
+        packages,
+        configs: Vec::new(),
+    };
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.json", record.snapshot_id));
+    let data = serde_json::to_vec_pretty(&record).map_err(|e| ActionError::Io(e.to_string()))?;
+    write_private(&path, &data)?;
+    Ok(record)
+}
+
+fn write_private(path: &Path, data: &[u8]) -> Result<(), ActionError> {
+    use std::io::Write;
+    #[cfg(unix)]
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data)?;
+    Ok(())
+}
+
+/// Plan the downgrade/restore commands for a snapshot.
+pub fn plan_rollback(snapshot: &SnapshotRecord) -> Vec<CommandSpec> {
+    match snapshot.manager {
+        PackageManager::Apt => {
+            let mut args = apt_safe_opts();
+            args.push("-y".into());
+            args.push("install".into());
+            args.push("--allow-downgrades".into());
+            for pkg in &snapshot.packages {
+                if !pkg.version.is_empty() {
+                    args.push(format!("{}={}", pkg.name, pkg.version));
+                }
+            }
+            vec![CommandSpec {
+                program: "apt-get".into(),
+                args,
+            }]
+        }
+        PackageManager::Dnf => {
+            let mut args = vec!["-y".to_string(), "downgrade".to_string()];
+            for pkg in &snapshot.packages {
+                if !pkg.version.is_empty() {
+                    args.push(format!("{}-{}", pkg.name, pkg.version));
+                }
+            }
+            vec![CommandSpec {
+                program: "dnf".into(),
+                args,
+            }]
+        }
+    }
+}
+
+fn health_ok(runner: &dyn CommandRunner, services: &[String]) -> bool {
+    // No configured services means "trust the package manager exit status".
+    if services.is_empty() {
+        return true;
+    }
+    for svc in services {
+        match runner.run("systemctl", &["is-active".into(), svc.clone()]) {
+            Ok(out) => {
+                if out.trim() != "active" {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Snapshot, apply, health-check, and roll back on failure (§10.1).
+pub fn apply_with_rollback(
+    runner: &dyn CommandRunner,
+    _policy: &PolicyBundle,
+    manager: PackageManager,
+    scope: PatchScope,
+    snapshot_dir: &Path,
+    health_services: &[String],
+) -> Result<PatchReport, ActionError> {
+    let snapshot = create_snapshot(runner, manager, snapshot_dir)?;
+    let commands = plan(manager, scope, None);
+    for cmd in &commands {
+        runner.run(&cmd.program, &cmd.args)?;
+    }
+    let ok = health_ok(runner, health_services);
+    let mut rolled_back = false;
+    if !ok {
+        for cmd in plan_rollback(&snapshot) {
+            runner.run(&cmd.program, &cmd.args)?;
+        }
+        rolled_back = true;
+    }
+    Ok(PatchReport {
+        snapshot_id: snapshot.snapshot_id,
+        commands,
+        health_ok: ok,
+        rolled_back,
+        reboot_required: !ok,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct RecordingRunner {
+        calls: RefCell<Vec<(String, Vec<String>)>>,
+        health_active: bool,
+    }
+
+    impl CommandRunner for RecordingRunner {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError> {
+            self.calls.borrow_mut().push((program.to_string(), args.to_vec()));
+            match program {
+                "dpkg-query" => Ok("nginx 1.24.0\nopenssl 3.0.2\n".into()),
+                "systemctl" => Ok(if self.health_active { "active\n".into() } else { "failed\n".into() }),
+                _ => Ok(String::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn apt_plan_has_no_shell_and_force_confold() {
+        let cmds = plan(PackageManager::Apt, PatchScope::All, None);
+        let cmd = &cmds[0];
+        assert_eq!(cmd.program, "apt-get");
+        assert!(!cmd.args.iter().any(|a| a == "-c" || a == "sh" || a == "bash"));
+        assert!(cmd
+            .args
+            .iter()
+            .any(|a| a.contains("--force-confold")));
+    }
+
+    #[test]
+    fn snapshot_then_rollback_on_failed_health() {
+        let dir = std::env::temp_dir().join(format!("patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: false,
+        };
+        let policy = PolicyBundle {
+            version: 1,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![proto::Action::PatchHost],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![PatchScope::All],
+            allowed_packages: vec![],
+        };
+        let report = apply_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            PatchScope::All,
+            &dir,
+            &["nginx.service".to_string()],
+        )
+        .unwrap();
+        assert!(!report.health_ok);
+        assert!(report.rolled_back);
+
+        // A rollback install command pinning exact versions must have run.
+        let calls = runner.calls.borrow();
+        let rolled = calls
+            .iter()
+            .any(|(p, a)| p == "apt-get" && a.iter().any(|x| x == "--allow-downgrades"));
+        assert!(rolled, "expected rollback command, got {calls:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_written_private_json() {
+        let dir = std::env::temp_dir().join(format!("patch-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let snap = create_snapshot(&runner, PackageManager::Apt, &dir).unwrap();
+        let path = dir.join(format!("{}.json", snap.snapshot_id));
+        assert!(path.exists());
+        let back: SnapshotRecord =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(back.packages.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

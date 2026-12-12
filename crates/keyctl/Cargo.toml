@@ -3,3 +3,16 @@ name = "keyctl"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[[bin]]
+name = "keyctl"
+path = "src/main.rs"
+
+[dependencies]
+proto.workspace = true
+crypto.workspace = true
+trust.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
