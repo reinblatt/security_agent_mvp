@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+mod checkpoint;
+pub use checkpoint::{merkle_root, AuditCheckpoint, SignedCheckpoint, CHECKPOINT_SIGNING_PREFIX};
+
 /// Domain separation prefix for all metadata signatures.
 pub const META_SIGNING_PREFIX: &[u8] = b"safe-endpoint/meta/v1\n";
 

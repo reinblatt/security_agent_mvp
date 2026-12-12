@@ -302,7 +302,7 @@ impl ActionParams {
 
     /// Parse `params` against the declared `action`, rejecting unknown fields
     /// and any params that belong to a different action.
-    fn from_value(action: Action, value: serde_json::Value) -> Result<Self, ProtoError> {
+    pub fn from_value(action: Action, value: serde_json::Value) -> Result<Self, ProtoError> {
         fn conv<T: DeserializeOwned>(
             action: Action,
             value: serde_json::Value,

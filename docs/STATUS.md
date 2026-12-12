@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 56 passing (`cargo test --workspace`)
+**Workspace tests:** 86 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -39,7 +39,10 @@ a feature is only listed as done when an automated test exercises it.
 - Envelope job-signer verification against current role keys.
 - `ApproverSet` (per-action/env allowlists, rp_id/origin, env thresholds) and
   `PolicyBundle` (actions, services, files, patch scopes, packages).
-- Tests: 4.
+- Audit checkpoints (§13): Merkle root over head hashes (odd promotion,
+  domain-separated empty root), hybrid-signed `AuditCheckpoint`, verification
+  under the `audit-checkpoint` role with threshold enforcement.
+- Tests: 8.
 
 ### `signer` — job envelope signing service (§4, §9.1)
 - `JobSigner` signs exact payload bytes with both algorithms; `build_body`
@@ -84,19 +87,39 @@ valid human approval accepts; **compromised-control-plane drill** (attacker
 controls signer + DB but cannot forge a human assertion); non-allowlisted
 service → `policy_denied` and audited; `fetch_file` allowlist + symlink;
 patch scope/CVE parameter validation; audit attribution + tamper detection;
-`keyctl lab-init` metadata verification.
+`keyctl lab-init` metadata verification. Two further tests exercise the
+control-plane domain (propose → approve → dispatch; vuln → patch candidate).
 
-Total workspace tests: **56** (7 + 6 + 4 + 2 + 9 + 6 + 22).
+### `api` — control-plane domain logic (§9.5, §12.1–12.3)
+- `jobs`: the full lifecycle state machine. Read-only skips `proposed`→
+  `approved`; mutating can only reach `approved` through `awaiting_approval`;
+  illegal/post-terminal transitions are rejected; history is recorded.
+- `rbac`: per-tool/per-env permissions. AI/System principals can never hold
+  `jobs.approve` (rejected at grant time and again at authorization), approval
+  is env-scoped with `*` wildcard.
+- `mcp`: typed registry for all 9 tools with JSON Schemas (`additionalProperties:
+  false`), param validation via `proto::ActionParams`, and mutating→
+  `awaiting_approval` / read-only→`approved` shaping.
+- `vuln`: integer-only version comparison, CVE range matching with dedup and
+  lowest-fix selection, severity ranking, and patch-catalog selection that
+  prefers hot patches, avoids reboot, never downgrades, and yields typed
+  `apply_patch` params.
+- Tests: 24 (plus the 2 integration tests above).
+
+Total workspace tests: **86** (7 + 6 + 8 + 2 + 9 + 6 + 24 + 22 + 2).
 
 ## Scaffolded — requires lab / later phases
 
-These crates and directories are placeholders; they compile but contain no
-behavior yet. They correspond to spec phases not implementable in this
-environment (no C/aws-lc toolchain, no Docker/VMs, no TUF/WASM setup):
+These crates and directories are placeholders or partially implemented; they
+compile but lack the network/HTTP/DB pieces. They correspond to spec phases not
+implementable in this environment (no C/aws-lc toolchain, no Docker/VMs, no
+TUF/WASM setup):
 
 - `crates/ingest` (Phase 2): mTLS 1.3 server, `/enroll`, `/agent/renew`,
   SAN-derived identity, hybrid KEM enforcement, token lifecycle.
-- `crates/api` (Phase 4): RBAC, jobs, MCP tools, NVD/catalog, Postgres/SQLite.
+- `crates/api` (Phase 4): domain logic is done (see above); still missing the
+  axum HTTP layer, auth/session handling, Postgres persistence and migrations,
+  signer client, and NVD seed ingestion (matching logic exists).
 - `crates/pki` (Phase 2): CA/intermediate/server/agent cert issuance from CSRs.
 - `crates/console` (Phase 4/5): Rust→WASM approval UI with strict CSP.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
@@ -104,7 +127,7 @@ environment (no C/aws-lc toolchain, no Docker/VMs, no TUF/WASM setup):
   the equivalent gates pass locally (`fmt`, `clippy -D warnings`, `test`).
 - Not yet: TLS transport with `X25519MLKEM768` + SPKI pinning (requires
   aws-lc-rs), TUF (`tough`) module/agent updates, WASM sandbox, WebAuthn
-  end-to-end against a real authenticator, VM snapshot rollback, NVD data.
+  end-to-end against a real authenticator, VM snapshot rollback.
 
 ## Notes
 

@@ -32,6 +32,12 @@ dependencies = [
 [[package]]
 name = "api"
 version = "0.1.0"
+dependencies = [
+ "proto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "autocfg"
@@ -783,6 +789,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "agent-actions",
+ "api",
  "crypto",
  "keyctl",
  "proto",
@@ -817,6 +824,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "crypto",
+ "hex",
  "proto",
  "serde",
  "serde_json",
