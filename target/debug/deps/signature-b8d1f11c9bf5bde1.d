@@ -1,0 +1,12 @@
+C:\Users\jrein\Documents\security_agent_mvp\target\debug\deps\signature-b8d1f11c9bf5bde1.d: C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\lib.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\hazmat.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\encoding.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\error.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\keypair.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\signer.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\verifier.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\../README.md
+
+C:\Users\jrein\Documents\security_agent_mvp\target\debug\deps\libsignature-b8d1f11c9bf5bde1.rmeta: C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\lib.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\hazmat.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\encoding.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\error.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\keypair.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\signer.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\verifier.rs C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\../README.md
+
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\lib.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\hazmat.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\encoding.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\error.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\keypair.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\signer.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\verifier.rs:
+C:\Users\jrein\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\signature-3.0.0\src\../README.md:

@@ -1,0 +1,86 @@
+[workspace]
+members = [
+  "crates/proto",
+  "crates/crypto",
+  "crates/trust",
+  "crates/agent",
+  "crates/agent-actions",
+  "crates/ingest",
+  "crates/api",
+  "crates/signer",
+  "crates/console",
+  "crates/pki",
+  "crates/keyctl",
+  "crates/test-runner",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+# Internal crates
+proto = { path = "crates/proto" }
+crypto = { path = "crates/crypto" }
+trust = { path = "crates/trust" }
+agent = { path = "crates/agent" }
+agent-actions = { path = "crates/agent-actions" }
+ingest = { path = "crates/ingest" }
+api = { path = "crates/api" }
+signer = { path = "crates/signer" }
+console = { path = "crates/console" }
+pki = { path = "crates/pki" }
+keyctl = { path = "crates/keyctl" }
+test-runner = { path = "crates/test-runner" }
+
+# TLS & Transport
+# NOTE: aws-lc-rs requires a C toolchain + cmake which is absent in this
+# environment; ring provides the same TLS primitives and is pre-cached.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false }
+reqwest = { version = "0.12", default-features = false }
+axum = "0.8"
+
+# Signatures (hybrid Ed25519 + ML-DSA-65)
+ed25519-dalek = { version = "2.2", features = ["serde", "rand_core"] }
+ed25519-consensus = { version = "2.1", default-features = false }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["getrandom"] }
+ml-kem = { version = "0.3.7", default-features = false }
+kem = "0.3"
+hybrid-array = "0.4"
+
+# WebAuthn
+webauthn-rs = { version = "1.0", default-features = false, features = ["web"] }
+
+# HTTP Client
+hyper = { version = "1.5", features = ["rt-tokio"] }
+hyper-util = { version = "0.1" }
+
+# Server
+tokio = { version = "1.42", features = ["full"] }
+axum-server = { version = "0.7", default-features = false }
+
+# TUF
+tough = "0.8"
+
+# WASM
+wasm-bindgen = "0.2"
+
+# Storage
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "migrate"] }
+tokio-postgres = "0.7"
+
+# Utilities
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+thiserror = "2.0"
+log = "0.4"
+once_cell = "1.21"
+
+# Crypto primitives
+base64 = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

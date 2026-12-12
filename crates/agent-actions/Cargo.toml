@@ -1,0 +1,10 @@
+[package]
+name = "agent-actions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+proto.workspace = true
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }

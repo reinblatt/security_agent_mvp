@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:11434/v1",
+        "apiKey": "ollama"
+      },
+      "models": {
+        "qwen3.5:4b": {
+          "name": "Qwen3.5 4B (local)",
+          "limit": { "context": 32768, "output": 8192 }
+        },
+        "ornith-1.5:9b": {
+          "name": "Ornith 1.5 9B (local)",
+          "limit": { "context": 16384, "output": 8192 }
+        }
+      }
+    }
+  },
+  "instructions": ["AGENTS.md", "REBUILD_SPEC.md"],
+  "permission": {
+    "bash": "ask",
+    "edit": "ask"
+  },
+  "agent": {
+    "endpoint-builder": {
+      "description": "Builds the Safe Endpoint Agent phase by phase per REBUILD_SPEC.md",
+      "mode": "primary",
+      "model": "ollama/ornith-1.5:9b",
+      "temperature": 0.1,
+      "tools": { "write": true, "edit": true, "bash": true, "webfetch": true }
+    },
+    "local-helper": {
+      "description": "Runs cargo fmt/clippy/test and the lab suite, summarizes failures, searches code. Never edits security crates (proto, crypto, trust).",
+      "mode": "subagent",
+      "model": "ollama/qwen3.5:4b",
+      "temperature": 0.2,
+      "tools": { "write": false, "edit": false, "bash": true }
+    }
+  }
+}

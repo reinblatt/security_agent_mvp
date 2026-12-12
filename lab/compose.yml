@@ -1,0 +1,130 @@
+services:
+  api:
+    image: ghcr.io/safe-endpoint/agent/api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://api:postgres@db:5432/safe_endpoint_api?sslmode=require
+      RUST_LOG: info
+    depends_on:
+      db:
+        condition: service_healthy
+
+  ingest:
+    image: ghcr.io/safe-endpoint/agent/ingest:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.ingest
+    ports:
+      - "9443:9443"
+    environment:
+      RUST_LOG: info
+
+  signer:
+    image: ghcr.io/safe-endpoint/agent/signer:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.signer
+    environment:
+      INGEST_URL: https://ingest:9443
+      RUST_LOG: info
+
+  db:
+    image: postgres:17-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: safe_endpoint_api
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  mirror:
+    image: ghcr.io/safe-endpoint/agent/mirror:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.mirror
+    networks:
+      - agents
+
+  agent-ubuntu-staging:
+    image: ghcr.io/safe-endpoint/agent/agent-ubuntu-staging:latest
+    build:
+      context: ./lab/images/ubuntu2404
+      dockerfile: Dockerfile
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  agent-ubuntu-prod:
+    image: ghcr.io/safe-endpoint/agent/agent-ubuntu-prod:latest
+    build:
+      context: ./lab/images/ubuntu2404
+      dockerfile: Dockerfile
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  agent-debian:
+    image: ghcr.io/safe-endpoint/agent/agent-debian:latest
+    build:
+      context: ./lab/images/debian12
+      dockerfile: Dockerfile
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  agent-rocky:
+    image: ghcr.io/safe-endpoint/agent/agent-rocky:latest
+    build:
+      context: ./lab/images/rocky9
+      dockerfile: Dockerfile
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  agent-diagnose:
+    image: ghcr.io/safe-endpoint/agent/agent-diagnose:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.agent-diagnose
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  agent-rollback:
+    image: ghcr.io/safe-endpoint/agent/agent-rollback:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.agent-rollback
+    environment:
+      RUST_LOG: info
+      TRUST_BUNDLE: /etc/safe-endpoint/trust-bundle.pem
+      POLICY_BUNDLE: /etc/safe-endpoint/policy-bundle.pem
+
+  test-runner:
+    image: ghcr.io/safe-endpoint/agent/test-runner:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.test-runner
+    environment:
+      API_URL: http://api:8080
+      INGEST_URL: https://ingest:9443
+
+networks:
+  mgmt:
+    driver: bridge
+  agents:
+    driver: bridge
