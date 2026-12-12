@@ -14,8 +14,8 @@
           "limit": { "context": 16384, "output": 4096 }
         },
         "ornith-16k": {
-          "name": "Ornith 1.5 9B 16K (local)",
-          "limit": { "context": 16384, "output": 4096 }
+          "name": "Ornith 1.5 9B 24K (local)",
+          "limit": { "context": 24576, "output": 8192 }
         }
       }
     }
