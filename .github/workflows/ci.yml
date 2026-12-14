@@ -1,25 +1,23 @@
 name: ci
-description: CI runner for Phase 0
----
 
-# CI Pipeline
+on:
+  push:
+  pull_request:
 
-This pipeline runs on every commit to the main branch:
-
-1. **Checkout** - Clone repo and checkout branch
-2. **Lockfile check** - Run `cargo deny check licenses` and `cargo audit`
-3. **Format check** - `cargo fmt --check`
-4. **Clippy** - `cargo clippy -D warnings`
-5. **Unit tests** - `cargo test --workspace`
-6. **Docs build** - `cargo doc --workspace --no-deps`
-7. **Lab compose lint** - Validate Docker Compose file syntax
-
-## Environment
-
-- runner: ubuntu-24.04 (GitHub Actions)
-- timeout: 30 minutes per run
-- matrix: none (single track for Phase 0, expand later phases)
-
-## Secrets required
-
-None for Phase 0. CI runs in empty repository state.
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Docs
+        run: cargo doc --workspace --no-deps

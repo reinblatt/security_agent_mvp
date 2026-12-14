@@ -226,7 +226,10 @@ mod tests {
             {"id":"CVE-1","cvss_x10":10,"severity":"low","affects":[]},
             {"id":"CVE-1","cvss_x10":10,"severity":"low","affects":[]}
         ]}"#;
-        assert!(matches!(NvdSeed::from_json(json), Err(SeedError::Invalid(_))));
+        assert!(matches!(
+            NvdSeed::from_json(json),
+            Err(SeedError::Invalid(_))
+        ));
     }
 
     #[test]

@@ -1,0 +1,297 @@
+use agent::transport::{build_client_config, TransportFiles};
+use ingest::tls::{build_enroll_server_config, build_mtls_server_config, ServerTlsFiles};
+use pki::agent_san_uri;
+use rustls::pki_types::ServerName;
+use std::fs;
+use std::process::Command;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+fn run(cmd: &str, args: &[&str]) {
+    let status = Command::new(cmd).args(args).status().unwrap();
+    assert!(status.success(), "{cmd} {args:?}");
+}
+
+fn openssl(args: &[&str]) {
+    run("openssl", args);
+}
+
+fn make_ca(dir: &std::path::Path, name: &str, cn: &str) {
+    let key = dir.join(format!("{name}.key"));
+    let cert = dir.join(format!("{name}.pem"));
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-keyout",
+        key.to_str().unwrap(),
+        "-out",
+        cert.to_str().unwrap(),
+        "-days",
+        "1",
+        "-nodes",
+        "-subj",
+        &format!("/CN={cn}"),
+    ]);
+}
+
+fn make_server_cert(dir: &std::path::Path, ca: &str, name: &str, dns: &str) {
+    let ca_key = dir.join(format!("{ca}.key"));
+    let ca_cert = dir.join(format!("{ca}.pem"));
+    let key = dir.join(format!("{name}.key"));
+    let csr = dir.join(format!("{name}.csr"));
+    let cert = dir.join(format!("{name}.pem"));
+    let ext = dir.join(format!("{name}.ext"));
+    fs::write(&ext, format!("subjectAltName=DNS:{dns}\nextendedKeyUsage=serverAuth\nkeyUsage=digitalSignature,keyEncipherment\n")).unwrap();
+    openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-keyout",
+        key.to_str().unwrap(),
+        "-out",
+        csr.to_str().unwrap(),
+        "-nodes",
+        "-subj",
+        &format!("/CN={name}"),
+    ]);
+    openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        csr.to_str().unwrap(),
+        "-CA",
+        ca_cert.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        cert.to_str().unwrap(),
+        "-days",
+        "1",
+        "-sha256",
+        "-extfile",
+        ext.to_str().unwrap(),
+    ]);
+}
+
+fn make_client_cert(dir: &std::path::Path, ca: &str, name: &str, uri: &str) {
+    let ca_key = dir.join(format!("{ca}.key"));
+    let ca_cert = dir.join(format!("{ca}.pem"));
+    let key = dir.join(format!("{name}.key"));
+    let csr = dir.join(format!("{name}.csr"));
+    let cert = dir.join(format!("{name}.pem"));
+    let ext = dir.join(format!("{name}.ext"));
+    fs::write(
+        &ext,
+        format!(
+            "subjectAltName=URI:{uri}\nextendedKeyUsage=clientAuth\nkeyUsage=digitalSignature\n"
+        ),
+    )
+    .unwrap();
+    openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-keyout",
+        key.to_str().unwrap(),
+        "-out",
+        csr.to_str().unwrap(),
+        "-nodes",
+        "-subj",
+        &format!("/CN={name}"),
+    ]);
+    openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        csr.to_str().unwrap(),
+        "-CA",
+        ca_cert.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        cert.to_str().unwrap(),
+        "-days",
+        "1",
+        "-sha256",
+        "-extfile",
+        ext.to_str().unwrap(),
+    ]);
+}
+
+fn spki_pin(cert_pem_path: &std::path::Path) -> String {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "openssl x509 -in {} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | xxd -p -c 256",
+            cert_pem_path.display()
+        ))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[tokio::test]
+async fn mtls_happy_path_uses_tls13_and_hybrid_kx() {
+    let dir = std::env::temp_dir().join(format!("mtls-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    make_ca(&dir, "ca", "test-ca");
+    make_server_cert(&dir, "ca", "server", "localhost");
+    let uri = agent_san_uri("example.com", "tenant-a", "AGENT1");
+    make_client_cert(&dir, "ca", "client", &uri);
+
+    let server_files = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("ca.pem"),
+    )
+    .unwrap();
+    let server_cfg = build_mtls_server_config(&server_files).unwrap();
+    let acceptor = TlsAcceptor::from(server_cfg);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(stream).await.unwrap();
+        let (_, conn) = tls.get_ref();
+        assert_eq!(
+            conn.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        let kx = conn.negotiated_key_exchange_group().unwrap();
+        assert_eq!(kx.name(), rustls::NamedGroup::X25519MLKEM768);
+        let peer = conn.peer_certificates().unwrap();
+        assert!(!peer.is_empty());
+        tls.write_all(b"ok").await.unwrap();
+        tls.shutdown().await.unwrap();
+    });
+
+    let pin = spki_pin(&dir.join("server.pem"));
+    let client_files = TransportFiles::load(
+        dir.join("ca.pem"),
+        dir.join("client.pem"),
+        dir.join("client.key"),
+        vec![pin],
+        "localhost",
+    )
+    .unwrap();
+    let client_cfg = build_client_config(&client_files).unwrap();
+    let connector = TlsConnector::from(client_cfg);
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost").unwrap().to_owned();
+    let mut tls = connector.connect(server_name, stream).await.unwrap();
+    let mut buf = [0u8; 2];
+    tls.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ok");
+    server.await.unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_rejects_server_from_different_ca() {
+    let dir = std::env::temp_dir().join(format!("mtls-badca-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    make_ca(&dir, "ca", "good-ca");
+    make_ca(&dir, "evil", "evil-ca");
+    make_server_cert(&dir, "evil", "server", "localhost");
+    let uri = agent_san_uri("example.com", "tenant-a", "AGENT1");
+    make_client_cert(&dir, "ca", "client", &uri);
+
+    // server presents evil cert but is configured with evil as its own identity; client trusts good ca only.
+    let server_files = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("evil.pem"),
+    )
+    .unwrap();
+    let server_cfg = build_enroll_server_config(&server_files).unwrap();
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let _ = acceptor.accept(stream).await; // expected to fail
+    });
+
+    let pin = spki_pin(&dir.join("ca.pem"));
+    let client_files = TransportFiles::load(
+        dir.join("ca.pem"),
+        dir.join("client.pem"),
+        dir.join("client.key"),
+        vec![pin],
+        "localhost",
+    )
+    .unwrap();
+    let client_cfg = build_client_config(&client_files).unwrap();
+    let connector = TlsConnector::from(client_cfg);
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost").unwrap().to_owned();
+    let res = connector.connect(server_name, stream).await;
+    assert!(res.is_err());
+    server.await.unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn mtls_server_rejects_client_without_cert() {
+    let dir = std::env::temp_dir().join(format!("mtls-nocert-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    make_ca(&dir, "ca", "test-ca");
+    make_server_cert(&dir, "ca", "server", "localhost");
+
+    let server_files = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("ca.pem"),
+    )
+    .unwrap();
+    let server_cfg = build_mtls_server_config(&server_files).unwrap();
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let res = acceptor.accept(stream).await;
+        assert!(res.is_err());
+    });
+
+    // client trusts server but presents no client cert.
+    let mut roots = rustls::RootCertStore::empty();
+    let ca_pem = fs::read(dir.join("ca.pem")).unwrap();
+    for cert in rustls_pemfile::certs(&mut &ca_pem[..]) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider.clone()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(cfg));
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost").unwrap().to_owned();
+    let res = connector.connect(server_name, stream).await;
+    // either client sees alert or server rejects; accept either
+    if let Ok(mut tls) = res {
+        let mut buf = [0u8; 1];
+        let _ = tls.read(&mut buf).await; // may fail after alert
+    }
+    server.await.unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

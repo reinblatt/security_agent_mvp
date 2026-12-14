@@ -9,6 +9,7 @@ pub mod acceptance;
 pub mod audit;
 pub mod identity;
 pub mod seen;
+pub mod transport;
 
 pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};

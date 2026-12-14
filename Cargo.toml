@@ -36,10 +36,11 @@ keyctl = { path = "crates/keyctl" }
 test-runner = { path = "crates/test-runner" }
 
 # TLS & Transport
-# NOTE: aws-lc-rs requires a C toolchain + cmake which is absent in this
-# environment; ring provides the same TLS primitives and is pre-cached.
 ring = "0.17"
-rustls = { version = "0.23", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "prefer-post-quantum"] }
+rustls-pki-types = "1"
+rustls-pemfile = "2"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.12", default-features = false }
 axum = "0.8"
 

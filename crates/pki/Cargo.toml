@@ -3,3 +3,10 @@ name = "pki"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+hex.workspace = true
+rand.workspace = true
+sha2.workspace = true
