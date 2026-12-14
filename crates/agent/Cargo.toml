@@ -26,6 +26,7 @@ rustls-pki-types.workspace = true
 rustls-pemfile.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+rcgen = { version = "=0.14.7", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 
 [dev-dependencies]
 signer.workspace = true

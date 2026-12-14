@@ -10,3 +10,4 @@ serde.workspace = true
 hex.workspace = true
 rand.workspace = true
 sha2.workspace = true
+rcgen = { version = "=0.14.7", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
