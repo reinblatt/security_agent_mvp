@@ -17,6 +17,8 @@ dependencies = [
  "sha2",
  "signer",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
  "trust",
 ]
 
@@ -475,7 +477,6 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pki",
- "proto",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",

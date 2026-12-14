@@ -11,6 +11,7 @@
 //! - existing agent IDs are never overwritten/re-enrolled silently (§8.7, §17)
 //! - identity for mTLS routes comes only from the verified client cert SAN (§7.1)
 
+pub mod server;
 pub mod tls;
 
 use pki::{

@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "ingest"
+path = "src/main.rs"
+
 [dependencies]
-proto.workspace = true
 pki.workspace = true
 thiserror.workspace = true
 serde.workspace = true

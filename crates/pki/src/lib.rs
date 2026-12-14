@@ -6,6 +6,8 @@
 //! (single-use hashed tokens, agent-id derived from key, no overwrite, SAN
 //! identity format) are implemented and tested.
 
+pub mod san;
+
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

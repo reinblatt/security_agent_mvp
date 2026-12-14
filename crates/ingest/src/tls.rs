@@ -119,13 +119,7 @@ pub fn build_enroll_server_config(
 }
 
 fn pem_certs(pem: &[u8]) -> Vec<CertificateDer<'static>> {
-    let mut out = Vec::new();
-    for item in rustls_pemfile::certs(&mut &pem[..]) {
-        if let Ok(cert) = item {
-            out.push(cert);
-        }
-    }
-    out
+    rustls_pemfile::certs(&mut &pem[..]).flatten().collect()
 }
 
 fn pem_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, TlsConfigError> {

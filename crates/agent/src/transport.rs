@@ -212,13 +212,7 @@ fn crypto_sha256(data: &[u8]) -> [u8; 32] {
 }
 
 fn pem_certs(pem: &[u8]) -> Vec<CertificateDer<'static>> {
-    let mut out = Vec::new();
-    for item in rustls_pemfile::certs(&mut &pem[..]) {
-        if let Ok(cert) = item {
-            out.push(cert);
-        }
-    }
-    out
+    rustls_pemfile::certs(&mut &pem[..]).flatten().collect()
 }
 
 fn pem_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, TransportConfigError> {
@@ -230,6 +224,12 @@ fn pem_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, TransportConfigError> {
 }
 
 /// Extract SubjectPublicKeyInfo DER from an X.509 certificate DER.
+pub fn spki_pin_hex_from_cert_pem(cert_pem: &[u8]) -> Option<String> {
+    let cert = pem_certs(cert_pem).into_iter().next()?;
+    let spki = spki_der(cert.as_ref())?;
+    Some(hex::encode(crypto_sha256(&spki)))
+}
+
 pub fn spki_der(cert_der: &[u8]) -> Option<Vec<u8>> {
     let (cert_value, _) = der_read_value(cert_der)?;
     let (tbs_tlv, _) = der_read_tlv(cert_value)?;

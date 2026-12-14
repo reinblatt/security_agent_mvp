@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 98 passing (`cargo test --workspace`)
+**Workspace tests:** 121 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -112,28 +112,44 @@ signed staged rollout + kill-switch rollback).
   `apply_patch` params.
 - Tests: 24 (plus the 3 integration tests above).
 
-Total workspace tests: **98** (7 + 6 + 19 + 2 + 9 + 6 + 24 + 22 + 3).
+Total workspace tests: **121** (7 + 6 + 19 + 2 + 12 + 6 + 24 + 22 + 3 + 5 + 4 + 3 + 1 + 5).
+
+### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
+- Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
+  constant-time compare; SPIFFE SAN build/parse and X.509 SAN extraction.
+- Enrollment store refuses existing agent IDs; explicit reset required before
+  re-enrollment (new cert serial).
+- Tests: 5.
+
+### `ingest` — mTLS server and agent-facing handlers (§7, §8)
+- TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth
+  for `/enroll`; requires `X25519MLKEM768` as preferred KEX.
+- Minimal HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`; identity for
+  mTLS routes derived only from verified client-cert SPIFFE SAN.
+- Tests: 4 unit + 3 transport handshake + 1 HTTP integration.
+
+### `agent` — mTLS transport/client (§7)
+- Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,
+  `X25519MLKEM768` preferred, SPKI pin verifier, client cert required.
+- Minimal async JSON client for `/agent/*` routes.
+- Tests: 3 transport unit + 3 transport handshake + 1 HTTP integration.
 
 ## Scaffolded — requires lab / later phases
 
 These crates and directories are placeholders or partially implemented; they
 compile but lack the network/HTTP/DB pieces. They correspond to spec phases not
-implementable in this environment (no C/aws-lc toolchain, no Docker/VMs, no
-TUF/WASM setup):
+implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 
-- `crates/ingest` (Phase 2): mTLS 1.3 server, `/enroll`, `/agent/renew`,
-  SAN-derived identity, hybrid KEM enforcement, token lifecycle.
+- `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
+  CSRs (token/SAN rules are implemented; cert issuance still uses external lab
+  tooling).
 - `crates/api` (Phase 4): domain logic is done (see above); still missing the
   axum HTTP layer, auth/session handling, Postgres persistence and migrations,
   signer client, and NVD seed ingestion (matching logic exists).
-- `crates/pki` (Phase 2): CA/intermediate/server/agent cert issuance from CSRs.
 - `crates/console` (Phase 4/5): Rust→WASM approval UI with strict CSP.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
-- `.github/workflows/ci.yml` (Phase 0): needs a CI runner with the toolchain;
-  the equivalent gates pass locally (`fmt`, `clippy -D warnings`, `test`).
-- Not yet: TLS transport with `X25519MLKEM768` + SPKI pinning (requires
-  aws-lc-rs); `tough`-based artifact fetching (signed targets + rollout
-  decisions exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real
+- Not yet: `tough`-based artifact fetching (signed targets + rollout decisions
+  exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real
   authenticator; VM snapshot rollback.
 
 ## Notes
