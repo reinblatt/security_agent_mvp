@@ -22,44 +22,58 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 # Security: AWS LC backend with hybrid KEX enabled by default
-[profile.dev.package."aws-lc-rs*"]
+[profile.dev.package."aws-lc-rs"]
 opt-level = 3
 
 [workspace.dependencies]
-# TLS providers (aws-lc-rs is required for X25519MLKEM768)
-rustls = { version = "0.23", default-features = "std" }
-aws-lc-rs = "1.15.0"
-reqwest = { version = "1.0", default-features = "rustls-tls" }
+# Internal crates
+proto = { path = "crates/proto" }
+crypto = { path = "crates/crypto" }
+trust = { path = "crates/trust" }
+agent = { path = "crates/agent" }
+agent-actions = { path = "crates/agent-actions" }
+ingest = { path = "crates/ingest" }
+api = { path = "crates/api" }
+signer = { path = "crates/signer" }
+console = { path = "crates/console" }
+pki = { path = "crates/pki" }
+keyctl = { path = "crates/keyctl" }
+test-runner = { path = "crates/test-runner" }
 
-# Signature algorithms (both Ed25519 and ML-DSA)
-ml-dsa = "0.6"
-aws-lc-rs = "1.15.0"
+# Core
+thiserror = "2.0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+base64 = "0.22.1"
+sha2 = "0.10.9"
+hex = "0.4.3"
+rand = "0.8.8"
 
-# WebAuthn verification
-webauthn-rs = { version = "0.5", default-features = "js", features = ["std"] }
+# Crypto
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+p256 = { version = "0.13.2", features = ["ecdsa"] }
+ml-dsa = { version = "0.1.3", features = ["alloc"] }
+aws-lc-rs = "1.20.0"
 
-# Transport
-tokio = { version = "1.45", default-features = "rt-multi-thread" }
+# TLS / transport (aws-lc-rs provider required for X25519MLKEM768)
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
+rustls-pki-types = "1.16.0"
+rustls-pemfile = "2.2.0"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }
+tokio-rustls = "0.26.6"
+rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 
-# Server
-axum = { version = "0.8", default-features = "full" }
-axum-server = { version = "0.7", default-features = "tokio1-rustls" }
-hyper = { version = "1.5", default-features = "rt-core" }
-
-# Storage & migrations
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls"] }
-refinery = "1.3.1"
-
-# TUF for module/agent signing
-tough = "0.22"
-
-# WASM runtime
-wasmtime = "34"
-wasm-bindgen = "0.2"
-
-# PKI tooling
-openssl = { version = "0.10", features = ["vendored"] }
-
-# Debugging & testing
-proptest = "1.6"
-test-generator = "0.12"
+# Planned (not yet used by implemented phases)
+reqwest = { version = "0.12.28", default-features = false }
+webauthn-rs = "0.5.4"
+axum = "0.8.8"
+axum-server = "0.7.3"
+hyper = "1.10.1"
+sqlx = "0.8.6"
+refinery = "0.9.0"
+tough = "0.22.0"
+wasmtime = "34.0.2"
+wasm-bindgen = "0.2.122"
+openssl = "0.10.78"
+proptest = "1.11.0"
+test-generator = "0.3.1"
