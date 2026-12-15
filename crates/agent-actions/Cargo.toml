@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 proto.workspace = true
 trust.workspace = true
+crypto.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

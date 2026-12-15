@@ -26,6 +26,7 @@ dependencies = [
 name = "agent-actions"
 version = "0.1.0"
 dependencies = [
+ "crypto",
  "hex",
  "proto",
  "serde",
