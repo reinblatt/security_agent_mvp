@@ -118,7 +118,7 @@ signed staged rollout + kill-switch rollback).
   `apply_patch` params.
 - Tests: 29 (plus the 3 integration tests above).
 
-Total workspace tests: **125** (7 + 6 + 19 + 2 + 12 + 6 + 27 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
+Total workspace tests: **127** (7 + 6 + 19 + 2 + 12 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -149,11 +149,12 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
   CSRs (token/SAN rules are implemented; cert issuance still uses external lab
   tooling).
-- `crates/api` (Phase 4): domain logic + in-memory propose/approve service done;
-  still missing full axum HTTP auth/session layer, Postgres/SQLite persistence and
-  migrations, signer HTTP client wiring, and NVD seed ingestion endpoint.
+- `crates/api` (Phase 4/5): domain logic + in-memory propose/approve service done;
+  Phase 5 adds assertion verification path (mocked). Still missing full axum HTTP
+  auth/session layer, Postgres/SQLite persistence/migrations, signer HTTP client
+  wiring, and NVD seed ingestion endpoint.
 - `crates/console` (Phase 4/5): minimal decoded-job approval view + static HTML
-  shell; still missing real WebAuthn ceremony and strict CSP packaging.
+  shell with guidance; still missing real WebAuthn ceremony wiring and strict CSP packaging.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
 - Not yet: `tough`-based artifact fetching (signed targets + rollout decisions
   exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real

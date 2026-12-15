@@ -12,13 +12,14 @@
 </head>
 <body>
   <h1>Approve job</h1>
-  <p class="warn">Review the decoded job body below. Your passkey signs this exact payload.</p>
+  <p class="warn">Review the decoded job body below. Your passkey signs the approval challenge for this exact payload (SHA-256 of <code>safe-endpoint/approve/v1\\n || payload_bytes</code>).</p>
   <pre id="job">Loading...</pre>
   <button id="approve">Approve with passkey</button>
   <pre id="status"></pre>
   <script type="module">
     // Phase 4 shell: fetches job JSON from API and renders it.
-    // Phase 5 wires navigator.credentials.get() with the approval challenge.
+    // Phase 5 (1A/2A/3A/4A): build challenge = SHA-256("safe-endpoint/approve/v1\n" || payload_bytes),
+    // call navigator.credentials.get(), then POST assertions to API approval endpoint (to be added).
     const id = new URLSearchParams(location.search).get('id');
     const jobEl = document.getElementById('job');
     const statusEl = document.getElementById('status');
@@ -29,7 +30,7 @@
       jobEl.textContent = JSON.stringify(j, null, 2);
     }
     document.getElementById('approve').onclick = async () => {
-      statusEl.textContent = 'WebAuthn approval wiring is Phase 5. This shell shows the decoded job for review.';
+      statusEl.textContent = 'WebAuthn ceremony not wired in this build (Phase 5 guidance only). Use API approve_with_assertions with mocked assertions in tests.';
     };
     load().catch(e => jobEl.textContent = String(e));
   </script>
