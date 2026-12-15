@@ -1,6 +1,8 @@
 use crate::jobs::{Job, JobError, JobState};
 use crate::mcp;
+use crate::nvd::{NvdSeed, PatchCatalog};
 use crate::rbac::{Permission, Rbac, RbacError};
+use crate::vuln::{Finding, Package, PatchCandidate};
 use proto::{ActionParams, Envelope, JobBody, Principal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -318,6 +320,16 @@ impl ApiService {
         rec.approvals = approvals;
         Ok(rec.clone())
     }
+
+    /// Phase 8: assess vulnerabilities from inventory using a loaded seed+catalog.
+    pub fn assess_vulns(
+        &self,
+        inventory: &[Package],
+        seed: &NvdSeed,
+        catalog: &PatchCatalog,
+    ) -> (Vec<Finding>, Vec<PatchCandidate>) {
+        catalog.assess_and_plan(seed, inventory)
+    }
 }
 
 fn random_hex_128() -> String {
@@ -408,6 +420,19 @@ mod tests {
             .unwrap();
         let err = svc.approve(&resp.job_id, &alice, "prod", 110).unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(m) if m == "self_approval"));
+    }
+
+    #[test]
+    fn assess_vulns_uses_seed_and_catalog() {
+        let svc = ApiService::new("https://console.local", 1, 1);
+        let seed = NvdSeed::from_json(include_bytes!("../testdata/nvd_seed.json")).unwrap();
+        let catalog = PatchCatalog::from_json(include_bytes!("../testdata/patch_catalog.json")).unwrap();
+        let inv = vec![
+            Package { name: "openssl".into(), version: "3.0.2".into() },
+        ];
+        let (findings, candidates) = svc.assess_vulns(&inv, &seed, &catalog);
+        assert!(!findings.is_empty());
+        assert!(!candidates.is_empty());
     }
 
     #[test]

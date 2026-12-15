@@ -15,3 +15,6 @@
 
 ## Phase 6
 - `crypto` feature `prod-hybrid-required` added (default-off). Hybrid verification already requires both Ed25519 and ML-DSA in all modes; enforcement is global (reject single-alg). `keyctl lab-init` unchanged.
+
+## Phase 7
+- Custom verifier for signed targets metadata (no `tough` yet). Agent evaluates rollout via `UpdateEvaluator` (artifact/module decisions only; no binary self-replace). WASM runtime is a stub (`StubWasmExecutor`) verifying hash/length; real `wasmtime` sandbox later. Unit/integration tests only (no lab wiring).

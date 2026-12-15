@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 128 passing (`cargo test --workspace`)
+**Workspace tests:** 130 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -66,8 +66,11 @@ a feature is only listed as done when an automated test exercises it.
 - Hash-chained, agent-signed append-only JSONL audit log (`0600`), with
   attribution fields (requester, on-behalf-of, approvers, agent, action,
   result) and chain verification on open (tamper/deletion detected).
+- Phase 7: `UpdateEvaluator` applies signed `TargetsMetadata` rollout decisions
+  (agent/module), revoked→rollback, and a stub WASM executor verifies hash/length
+  before load (real sandbox later).
 - `.status` CLI: `agent id`, `agent verify`.
-- Tests: 9.
+- Tests: 14.
 
 ### `agent-actions` — typed, shell-free actions (§10)
 - `fetch_file` (allowlist, 1 MiB cap, symlink rejected via canonicalize +
@@ -117,7 +120,7 @@ signed staged rollout + kill-switch rollback).
   `apply_patch` params.
 - Tests: 29 (plus the 3 integration tests above).
 
-Total workspace tests: **128** (7 + 6 + 20 + 2 + 12 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
+Total workspace tests: **130** (7 + 6 + 20 + 2 + 14 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -155,9 +158,9 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `crates/console` (Phase 4/5): minimal decoded-job approval view + static HTML
   shell with guidance; still missing real WebAuthn ceremony wiring and strict CSP packaging.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
-- Not yet: `tough`-based artifact fetching (signed targets + rollout decisions
-  exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real
-  authenticator; VM snapshot rollback.
+- Not yet: `tough`-based artifact fetching (custom verifier now; `tough` later),
+  real WASM sandbox (stub only), WebAuthn end-to-end against a real authenticator,
+  VM snapshot rollback, binary self-update flow.
 
 ## Notes
 

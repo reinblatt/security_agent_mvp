@@ -49,3 +49,5 @@ pub fn safe_argument(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:_@+-/".contains(&b))
 }
+
+pub mod upatch;

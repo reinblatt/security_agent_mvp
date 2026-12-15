@@ -26,6 +26,9 @@ pub use rollout::{
     RolloutPlan, TargetKind, TargetRelease, TargetsMetadata,
 };
 
+mod upatch;
+pub use upatch::{verify_upatch_manifest, UpatchManifest};
+
 /// Domain separation prefix for all metadata signatures.
 pub const META_SIGNING_PREFIX: &[u8] = b"safe-endpoint/meta/v1\n";
 
@@ -99,7 +102,7 @@ impl SignedMetadata {
         Ok(metadata_message(&self.payload_bytes()?))
     }
 
-    fn parse<T: DeserializeOwned>(&self) -> Result<T, TrustError> {
+    pub fn parse<T: DeserializeOwned>(&self) -> Result<T, TrustError> {
         serde_json::from_slice(&self.payload_bytes()?)
             .map_err(|e| TrustError::Malformed(e.to_string()))
     }
@@ -374,6 +377,16 @@ impl Trust {
         let keys = self.root.role(ROLE_JOB_SIGNER)?;
         keys.verify(ROLE_JOB_SIGNER, &message, &sigs)?;
         Ok(payload)
+    }
+
+    pub fn verify_role_message(
+        &self,
+        role: &str,
+        message: &[u8],
+        sigs: &[MetadataSignature],
+    ) -> Result<(), TrustError> {
+        let keys = self.root.role(role)?;
+        keys.verify(role, message, sigs)
     }
 }
 
