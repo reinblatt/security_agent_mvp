@@ -9,3 +9,5 @@ proto.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+hex.workspace = true
+rand.workspace = true

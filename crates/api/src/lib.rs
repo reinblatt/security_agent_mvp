@@ -17,9 +17,11 @@ pub mod jobs;
 pub mod mcp;
 pub mod nvd;
 pub mod rbac;
+pub mod service;
 pub mod vuln;
 
 pub use jobs::{Job, JobError, JobState, Transition};
 pub use mcp::{McpError, ToolRequest, ToolSpec};
 pub use nvd::{NvdSeed, PatchCatalog, SeedError};
 pub use rbac::{Permission, Rbac, RbacError};
+pub use service::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};

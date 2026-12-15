@@ -39,7 +39,9 @@ dependencies = [
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "proto",
+ "rand",
  "serde",
  "serde_json",
  "thiserror",

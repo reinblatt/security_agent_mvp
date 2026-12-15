@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 121 passing (`cargo test --workspace`)
+**Workspace tests:** 125 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -53,6 +53,7 @@ a feature is only listed as done when an automated test exercises it.
 - `JobSigner` signs exact payload bytes with both algorithms; `build_body`
   generates 128-bit `job_id`/`nonce` and clamps lifetime to ≤ 900 s.
 - Approval objects are attached unmodified.
+- Minimal HTTP service (`/healthz`, `/sign`) for API→signer separation; CLI retained.
 - Tests: 2.
 
 ### `agent` — acceptance pipeline, replay, audit (§9.4, §13)
@@ -106,13 +107,16 @@ signed staged rollout + kill-switch rollback).
 - `mcp`: typed registry for all 9 tools with JSON Schemas (`additionalProperties:
   false`), param validation via `proto::ActionParams`, and mutating→
   `awaiting_approval` / read-only→`approved` shaping.
+- `service`: in-memory propose/approve flow enforcing RBAC + separation of duties;
+  mutating proposals return `awaiting_approval` with console URL, approval builds
+  a bounded-lifetime `JobBody` for signer signing.
 - `vuln`: integer-only version comparison, CVE range matching with dedup and
   lowest-fix selection, severity ranking, and patch-catalog selection that
   prefers hot patches, avoids reboot, never downgrades, and yields typed
   `apply_patch` params.
-- Tests: 24 (plus the 3 integration tests above).
+- Tests: 27 (plus the 3 integration tests above).
 
-Total workspace tests: **121** (7 + 6 + 19 + 2 + 12 + 6 + 24 + 22 + 3 + 5 + 4 + 3 + 1 + 5).
+Total workspace tests: **125** (7 + 6 + 19 + 2 + 12 + 6 + 27 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -143,10 +147,11 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
   CSRs (token/SAN rules are implemented; cert issuance still uses external lab
   tooling).
-- `crates/api` (Phase 4): domain logic is done (see above); still missing the
-  axum HTTP layer, auth/session handling, Postgres persistence and migrations,
-  signer client, and NVD seed ingestion (matching logic exists).
-- `crates/console` (Phase 4/5): Rust→WASM approval UI with strict CSP.
+- `crates/api` (Phase 4): domain logic + in-memory propose/approve service done;
+  still missing full axum HTTP auth/session layer, Postgres/SQLite persistence and
+  migrations, signer HTTP client wiring, and NVD seed ingestion endpoint.
+- `crates/console` (Phase 4/5): minimal decoded-job approval view + static HTML
+  shell; still missing real WebAuthn ceremony and strict CSP packaging.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
 - Not yet: `tough`-based artifact fetching (signed targets + rollout decisions
   exist in `trust`); WASM sandbox; WebAuthn end-to-end against a real
