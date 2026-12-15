@@ -262,6 +262,19 @@ mod tests {
         ));
 
         let dup = br#"{"version":1,"patches":[
+            {"cve_id":"CVE-1","package":"a","fixed_version":"1.0","hot_patch":false,"reboot_required":false},
+            {"cve_id":"CVE-1","package":"a","fixed_version":"1.0","hot_patch":false,"reboot_required":false}
+        ]}"#;
+        assert!(matches!(
+            PatchCatalog::from_json(dup),
+            Err(SeedError::Invalid(_))
+        ));
+    }
+}
+            Err(SeedError::Invalid(_))
+        ));
+
+        let dup = br#"{"version":1,"patches":[
             {"cve_id":"CVE-1","package":"a","fixed_version":"1.1","hot_patch":false,"reboot_required":true},
             {"cve_id":"CVE-1","package":"a","fixed_version":"1.1","hot_patch":true,"reboot_required":false}
         ]}"#;
