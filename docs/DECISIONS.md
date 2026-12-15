@@ -12,3 +12,6 @@
 
 ## Phase 5
 - API approval verification uses `crypto::verify_webauthn_assertion`/`verify_webauthn_approval` only (no `webauthn-rs` integration in API). Console remains static HTML+JS guidance (no WASM bindings). Tests use mocked assertions only (no virtual authenticator in CI). Scope limited to in-memory `ApiService` (no axum HTTP routes yet).
+
+## Phase 6
+- `crypto` feature `prod-hybrid-required` added (default-off). Hybrid verification already requires both Ed25519 and ML-DSA in all modes; enforcement is global (reject single-alg). `keyctl lab-init` unchanged.

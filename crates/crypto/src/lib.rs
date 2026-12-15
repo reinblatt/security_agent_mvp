@@ -590,7 +590,7 @@ mod tests {
         let sigs = k.sign(msg);
         pk.verify_hybrid(msg, &sigs).unwrap();
 
-        // Drop ML-DSA -> must fail.
+        // Drop ML-DSA -> must fail (Phase 6: reject in all modes).
         let only_ed: Vec<_> = sigs
             .iter()
             .filter(|s| s.alg == SigAlgorithm::Ed25519)
@@ -599,6 +599,17 @@ mod tests {
         assert!(matches!(
             pk.verify_hybrid(msg, &only_ed),
             Err(CryptoError::MissingAlgorithm("ml-dsa-65"))
+        ));
+
+        // Drop Ed25519 -> must fail.
+        let only_ml: Vec<_> = sigs
+            .iter()
+            .filter(|s| s.alg == SigAlgorithm::MlDsa65)
+            .cloned()
+            .collect();
+        assert!(matches!(
+            pk.verify_hybrid(msg, &only_ml),
+            Err(CryptoError::MissingAlgorithm("ed25519"))
         ));
 
         // Tamper message -> must fail.

@@ -11,11 +11,13 @@ pub mod client;
 pub mod identity;
 pub mod seen;
 pub mod transport;
+pub mod updates;
 
 pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
 pub use identity::agent_id;
 pub use seen::SeenSet;
+pub use updates::{StubWasmExecutor, UpdateEvaluator, WasmExecutor, WasmLoadError};
 
 use proto::{Envelope, JobBody, Principal, PrincipalKind};
 use std::io;

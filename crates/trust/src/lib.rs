@@ -617,4 +617,16 @@ mod tests {
         assert!(!p.file_allowed("/var/log/../etc/shadow"));
         assert!(!p.file_allowed("relative/path"));
     }
+
+    #[test]
+    fn rejects_metadata_missing_mldsa_signature() {
+        let k = hybrid();
+        let signed = root_for(&[&k], 1, 1);
+        // Strip ML-DSA sigs
+        let mut stripped = signed.clone();
+        stripped
+            .signatures
+            .retain(|s| s.alg != SigAlgorithm::MlDsa65);
+        assert!(Trust::new(&stripped, 1_700_000_000).is_err());
+    }
 }

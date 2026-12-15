@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 127 passing (`cargo test --workspace`)
+**Workspace tests:** 128 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -22,9 +22,8 @@ a feature is only listed as done when an automated test exercises it.
 - Tests: 7.
 
 ### `crypto` — hybrid signatures + WebAuthn verifier (§6)
-- Hybrid Ed25519 **and** ML-DSA-65 (`aws-lc-rs`/C toolchain unavailable, so the
-  RustCrypto crates are used); both algorithms must verify, duplicates and
-  missing algorithms are rejected.
+- Hybrid Ed25519 **and** ML-DSA-65 (RustCrypto crates); both algorithms must verify,
+  duplicates and missing algorithms are rejected (Phase 6: enforced in all modes).
 - `key_id = hex(SHA-256(public_key))[..16]`.
 - `FileKeyStore` writes with mode `0600` on Unix.
 - Minimal WebAuthn assertion verifier: `rpIdHash`, UP+UV flags, `webauthn.get`,
@@ -33,7 +32,7 @@ a feature is only listed as done when an automated test exercises it.
 
 ### `trust` — TUF-style metadata, approver set, policy (§6.3, §9.3)
 - Threshold-signed `SignedMetadata`; threshold counts distinct logical signers,
-  each contributing an Ed25519 and ML-DSA-65 signature.
+  each contributing an Ed25519 and ML-DSA-65 signature (both required).
 - Root rotation: requires old-root threshold, new-root self-signature, strictly
   higher version, and an unexpired new root.
 - Envelope job-signer verification against current role keys.
@@ -47,7 +46,7 @@ a feature is only listed as done when an automated test exercises it.
   (canary→staged→stable), forward-only selection, `revoked` release as the
   fleet-wide kill switch (triggers `Rollback`), and canary auto-halt from an
   error-rate threshold.
-- Tests: 19.
+- Tests: 20.
 
 ### `signer` — job envelope signing service (§4, §9.1)
 - `JobSigner` signs exact payload bytes with both algorithms; `build_body`
@@ -118,7 +117,7 @@ signed staged rollout + kill-switch rollback).
   `apply_patch` params.
 - Tests: 29 (plus the 3 integration tests above).
 
-Total workspace tests: **127** (7 + 6 + 19 + 2 + 12 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
+Total workspace tests: **128** (7 + 6 + 20 + 2 + 12 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
