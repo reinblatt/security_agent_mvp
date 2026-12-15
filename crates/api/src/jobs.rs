@@ -110,6 +110,7 @@ impl Job {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn restore(&mut self, state: JobState, updated_at: i64, history: Vec<Transition>) {
         self.state = state;
         self.updated_at = updated_at;

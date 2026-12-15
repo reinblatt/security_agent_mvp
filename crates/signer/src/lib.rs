@@ -6,6 +6,8 @@
 //! free apart from the small test/CLI helpers; production runs it behind
 //! internal mTLS with an HSM/KMS-backed key.
 
+pub mod http;
+
 use proto::{b64_encode, ActionParams, Envelope, EnvelopeSignature, JobBody, ROLE_JOB_SIGNER};
 use thiserror::Error;
 
