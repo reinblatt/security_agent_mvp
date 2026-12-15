@@ -522,6 +522,36 @@ pub fn verify_webauthn_assertion(
     key.verify(&signed, assertion.signature)
 }
 
+/// Verify a WebAuthn assertion from proto Approval fields (base64url decoded).
+pub fn verify_webauthn_approval(
+    key: &WebAuthnPublicKey,
+    authenticator_data_b64url: &str,
+    client_data_json_b64url: &str,
+    signature_b64url: &str,
+    challenge: &[u8; 32],
+    rp_id: &str,
+    origin: &str,
+) -> Result<(), CryptoError> {
+    let auth = proto::b64url_decode(authenticator_data_b64url)
+        .map_err(|_| CryptoError::WebAuthn("authenticatorData not base64url"))?;
+    let client = proto::b64url_decode(client_data_json_b64url)
+        .map_err(|_| CryptoError::WebAuthn("clientDataJSON not base64url"))?;
+    let sig = proto::b64url_decode(signature_b64url)
+        .map_err(|_| CryptoError::WebAuthn("signature not base64url"))?;
+    let assertion = Assertion {
+        authenticator_data: &auth,
+        client_data_json: &client,
+        signature: &sig,
+    };
+    let expected = WebAuthnExpectations {
+        challenge,
+        rp_id,
+        origin,
+        require_user_verification: true,
+    };
+    verify_webauthn_assertion(key, &assertion, &expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

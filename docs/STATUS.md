@@ -2,7 +2,7 @@
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 125 passing (`cargo test --workspace`)
+**Workspace tests:** 127 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -109,12 +109,14 @@ signed staged rollout + kill-switch rollback).
   `awaiting_approval` / read-only→`approved` shaping.
 - `service`: in-memory propose/approve flow enforcing RBAC + separation of duties;
   mutating proposals return `awaiting_approval` with console URL, approval builds
-  a bounded-lifetime `JobBody` for signer signing.
+  a bounded-lifetime `JobBody` for signer signing. Phase 5 adds
+  `approve_with_assertions` verifying WebAuthn assertions via `crypto` against a
+  configured `ApproverSet` (mocked assertions in tests).
 - `vuln`: integer-only version comparison, CVE range matching with dedup and
   lowest-fix selection, severity ranking, and patch-catalog selection that
   prefers hot patches, avoids reboot, never downgrades, and yields typed
   `apply_patch` params.
-- Tests: 27 (plus the 3 integration tests above).
+- Tests: 29 (plus the 3 integration tests above).
 
 Total workspace tests: **125** (7 + 6 + 19 + 2 + 12 + 6 + 27 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
 

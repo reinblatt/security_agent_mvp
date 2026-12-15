@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
+use trust::ApproverSet;
 
 #[derive(Debug, Error)]
 pub enum ApiError {
@@ -21,6 +22,8 @@ pub enum ApiError {
     NotFound,
     #[error("bad request: {0}")]
     BadRequest(String),
+    #[error("approval: {0}")]
+    Approval(String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -39,6 +42,8 @@ pub struct JobRecord {
     pub console_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub envelope: Option<Envelope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<proto::Approval>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -66,6 +71,7 @@ pub struct ApiService {
     console_base_url: String,
     pub policy_version: u64,
     pub trust_version: u64,
+    approver_set: Option<ApproverSet>,
 }
 
 impl ApiService {
@@ -80,7 +86,12 @@ impl ApiService {
             console_base_url: console_base_url.into(),
             policy_version,
             trust_version,
+            approver_set: None,
         }
+    }
+
+    pub fn set_approver_set(&mut self, set: ApproverSet) {
+        self.approver_set = Some(set);
     }
 
     pub fn grant(&self, principal: Principal, permission: Permission) -> Result<(), RbacError> {
@@ -126,6 +137,7 @@ impl ApiService {
                 job_id
             ),
             envelope: None,
+            approvals: Vec::new(),
         };
         let resp = ProposeResponse {
             job_id: record.id.clone(),
@@ -136,7 +148,7 @@ impl ApiService {
         Ok(resp)
     }
 
-    /// Approve a mutating job. Enforces RBAC and separation of duties.
+    /// Approve a mutating job (legacy path without WebAuthn assertions).
     /// Returns the JobBody to be signed; caller attaches signature via signer service.
     pub fn approve(
         &self,
@@ -181,16 +193,116 @@ impl ApiService {
         Ok(body)
     }
 
+    /// Approve with WebAuthn assertions (Phase 5). Verifies assertions against
+    /// the configured ApproverSet, enforces RBAC and separation of duties.
+    pub fn approve_with_assertions(
+        &self,
+        job_id: &str,
+        env: &str,
+        now: i64,
+        assertions: &[proto::Approval],
+    ) -> Result<(JobBody, Vec<proto::Approval>), ApiError> {
+        let rec = self.get_job(job_id).ok_or(ApiError::NotFound)?;
+        if !rec.action.is_mutating() {
+            return Err(ApiError::BadRequest("job is not mutating".into()));
+        }
+        if rec.state != JobState::AwaitingApproval {
+            return Err(ApiError::BadRequest(format!(
+                "job is {}",
+                rec.state.as_str()
+            )));
+        }
+        let set = self
+            .approver_set
+            .as_ref()
+            .ok_or_else(|| ApiError::Approval("approver set not configured".into()))?;
+        if assertions.is_empty() {
+            return Err(ApiError::Approval("approval_missing".into()));
+        }
+        let body = JobBody {
+            job_id: rec.id.clone(),
+            nonce: random_hex_128(),
+            tenant_id: rec.tenant_id.clone(),
+            agent_id: rec.agent_id.clone(),
+            action: rec.action,
+            params: rec.params.clone(),
+            issued_at: now,
+            expires_at: now + 900,
+            requested_by: rec.requested_by.clone(),
+            on_behalf_of: rec.on_behalf_of.clone(),
+            policy_version: self.policy_version,
+            trust_version: self.trust_version,
+        };
+        body.validate_structure()
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let payload = body.canonical_bytes();
+        let challenge = proto::approval_challenge(&payload);
+        let mut verified = Vec::new();
+        for a in assertions {
+            let approver = set
+                .approver(&a.approver_id)
+                .ok_or_else(|| ApiError::Approval("approval_invalid".into()))?;
+            if !approver.may_approve(rec.action, env) {
+                return Err(ApiError::Approval("approval_invalid".into()));
+            }
+            // RBAC: approver principal must be human and allowed
+            let principal = Principal {
+                kind: proto::PrincipalKind::Human,
+                id: approver.approver_id.clone(),
+            };
+            if self
+                .rbac
+                .lock()
+                .unwrap()
+                .authorize(&principal, &Permission::approve(rec.action, env))
+                .is_err()
+            {
+                return Err(ApiError::Approval("approval_invalid".into()));
+            }
+            if rec.requested_by == principal {
+                return Err(ApiError::Approval("self_approval".into()));
+            }
+            let key = approver
+                .webauthn_key()
+                .map_err(|_| ApiError::Approval("approval_invalid".into()))?;
+            crypto::verify_webauthn_approval(
+                &key,
+                &a.authenticator_data,
+                &a.client_data_json,
+                &a.signature,
+                &challenge,
+                &set.rp_id,
+                &set.origin,
+            )
+            .map_err(|_| ApiError::Approval("approval_invalid".into()))?;
+            verified.push(a.clone());
+        }
+        let threshold = set.threshold_for(env) as usize;
+        if verified.len() < threshold {
+            return Err(ApiError::Approval("approval_missing".into()));
+        }
+        Ok((body, verified))
+    }
+
     pub fn mark_approved(
         &self,
         job_id: &str,
         envelope: Envelope,
         now: i64,
     ) -> Result<JobRecord, ApiError> {
+        self.mark_approved_with_approvals(job_id, envelope, Vec::new(), now)
+    }
+
+    pub fn mark_approved_with_approvals(
+        &self,
+        job_id: &str,
+        envelope: Envelope,
+        approvals: Vec<proto::Approval>,
+        now: i64,
+    ) -> Result<JobRecord, ApiError> {
         let mut guard = self.store.lock().unwrap();
         let rec = guard.get_mut(job_id).ok_or(ApiError::NotFound)?;
         let mut job = Job::new(rec.id.clone(), rec.action, rec.created_at);
-        // Reconstruct by replaying allowed transition from stored state.
         if rec.state == JobState::AwaitingApproval {
             job.restore(rec.state, rec.updated_at, Vec::new());
         } else {
@@ -203,6 +315,7 @@ impl ApiService {
         rec.state = job.state();
         rec.updated_at = job.updated_at();
         rec.envelope = Some(envelope);
+        rec.approvals = approvals;
         Ok(rec.clone())
     }
 }
@@ -295,6 +408,64 @@ mod tests {
             .unwrap();
         let err = svc.approve(&resp.job_id, &alice, "prod", 110).unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(m) if m == "self_approval"));
+    }
+
+    #[test]
+    fn approve_with_assertions_requires_approver_set() {
+        let svc = ApiService::new("https://console.local", 1, 1);
+        svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .unwrap();
+        let resp = svc
+            .propose(
+                "restart_service",
+                ProposeRequest {
+                    tenant_id: "t1".into(),
+                    agent_id: "a1".into(),
+                    env: "prod".into(),
+                    params: json!({"name":"nginx"}),
+                    requested_by: ai(),
+                    on_behalf_of: None,
+                },
+                100,
+            )
+            .unwrap();
+        let err = svc
+            .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Approval(m) if m.contains("approver set")));
+    }
+
+    #[test]
+    fn approve_with_assertions_rejects_empty_assertions() {
+        let mut svc = ApiService::new("https://console.local", 1, 1);
+        svc.set_approver_set(trust::ApproverSet {
+            version: 1,
+            tenant_id: "t1".into(),
+            approvers: vec![],
+            env_thresholds: Default::default(),
+            rp_id: "localhost".into(),
+            origin: "https://console.local".into(),
+        });
+        svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .unwrap();
+        let resp = svc
+            .propose(
+                "restart_service",
+                ProposeRequest {
+                    tenant_id: "t1".into(),
+                    agent_id: "a1".into(),
+                    env: "prod".into(),
+                    params: json!({"name":"nginx"}),
+                    requested_by: ai(),
+                    on_behalf_of: None,
+                },
+                100,
+            )
+            .unwrap();
+        let err = svc
+            .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Approval(m) if m == "approval_missing"));
     }
 
     #[test]

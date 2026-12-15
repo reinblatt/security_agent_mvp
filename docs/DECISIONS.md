@@ -9,3 +9,6 @@
 - Signer runs as a separate HTTP service (`/sign`) called by API; production deployment must place it behind internal mTLS (lab wiring uses private network). No approval decision in signer.
 - Console is a minimal WASM-exported decoder/view-model for JobBody plus static HTML shell; full WebAuthn UX remains Phase 5.
 - Lab compose is updated as a skeleton wiring services; full Dockerfiles/images and end-to-end lab execution require the lab environment.
+
+## Phase 5
+- API approval verification uses `crypto::verify_webauthn_assertion`/`verify_webauthn_approval` only (no `webauthn-rs` integration in API). Console remains static HTML+JS guidance (no WASM bindings). Tests use mocked assertions only (no virtual authenticator in CI). Scope limited to in-memory `ApiService` (no axum HTTP routes yet).
