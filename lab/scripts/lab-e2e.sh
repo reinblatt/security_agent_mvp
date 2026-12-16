@@ -16,6 +16,7 @@ LAB=/lab
 INGEST_HOST="${INGEST_HOST:-ingest}"
 ENROLL_PORT="${INGEST_ENROLL_PORT:-9443}"
 MTLS_PORT="${INGEST_MTLS_PORT:-9444}"
+API_URL="${API_URL:-http://api:8080}"
 
 pass() { echo "[PASS] $*"; }
 fail() { echo "[FAIL] $*" >&2; exit 1; }
@@ -34,8 +35,12 @@ echo "[e2e] TLS negative: wrong CA must be rejected by a client that pins the re
 TMP=$(mktemp -d)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
   -keyout "$TMP/bad.key" -out "$TMP/bad.pem" -days 1 -nodes -subj "/CN=bad" >/dev/null 2>&1
-if openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$TMP/bad.pem" < /dev/null >/dev/null 2>&1; then
-  fail "wrong-CA client unexpectedly connected"
+set +e
+openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$TMP/bad.pem" -verify_return_error < /dev/null >"$TMP/bad.out" 2>&1
+BAD_RC=$?
+set -e
+if [ $BAD_RC -eq 0 ]; then
+  fail "wrong-CA client unexpectedly verified"
 else
   pass "wrong CA rejected (enroll endpoint)"
 fi
@@ -64,6 +69,13 @@ agent verify --key "$LAB/agent/identity.json" --trust "$LAB/trust/root.json" --p
 RC=$?
 set -e
 grep -q "refused" "$TMP/out.txt" && pass "forged/unsigned envelope refused by agent (rc=$RC)" || { cat "$TMP/out.txt"; fail "agent did not refuse forged envelope"; }
+
+echo "[e2e] API health + MCP tools reachable on mgmt network"
+curl -fsS "$API_URL/healthz" >/dev/null && pass "api /healthz ok" || fail "api /healthz failed"
+curl -fsS "$API_URL/mcp/tools" | jq -e 'length > 0' >/dev/null && pass "api /mcp/tools returns tools" || fail "api /mcp/tools failed"
+
+echo "[e2e] signer health reachable on mgmt network"
+curl -fsS "http://signer:8081/healthz" >/dev/null && pass "signer /healthz ok" || fail "signer /healthz failed"
 
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="

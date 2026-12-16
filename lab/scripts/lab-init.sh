@@ -81,4 +81,18 @@ cat > "$OUT/ingest/bootstrap-token.json" <<EOF
 }
 EOF
 
+# Pre-enrolled agent record matching the issued client cert (lab convenience).
+cat > "$OUT/ingest/bootstrap-agent.json" <<EOF
+{
+  "agent_id": "${AGENT_ID}",
+  "tenant_id": "tenant-a",
+  "env": "prod",
+  "hostname": "lab-agent",
+  "os": "linux",
+  "machine_id_hash": "lab",
+  "cert_serial": "lab-bootstrap",
+  "revoked": false
+}
+EOF
+
 echo "[lab-init] done."

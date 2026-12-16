@@ -195,7 +195,7 @@ pub fn lab_init(dir: &Path) -> Result<LabLayout, KeyctlError> {
         }],
         env_thresholds: BTreeMap::from([("prod".to_string(), 1u32)]),
         rp_id: "localhost".into(),
-        origin: "https://localhost".into(),
+        origin: "http://localhost:8080".into(),
     };
     let signed_approvers = SignedMetadata::sign(&approvers, ROLE_APPROVER_SET, &[approver_set_key])
         .map_err(|e| KeyctlError::Trust(e.to_string()))?;

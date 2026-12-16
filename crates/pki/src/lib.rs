@@ -190,6 +190,10 @@ impl EnrollmentStore {
         self.tokens.insert(record.token_hash_hex.clone(), record);
     }
 
+    pub fn insert_agent(&mut self, record: EnrollmentRecord) {
+        self.agents.insert(record.agent_id.clone(), record);
+    }
+
     pub fn enroll(
         &mut self,
         req: &EnrollmentRequest,

@@ -1,4 +1,5 @@
 name: lab
+
 services:
   init:
     build:
@@ -8,6 +9,19 @@ services:
     command: ["/usr/local/bin/lab-init.sh", "/lab"]
     volumes:
       - labstate:/lab
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: safe_endpoint_api
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [mgmt]
 
   signer:
     image: safe-endpoint-lab:local
@@ -27,14 +41,17 @@ services:
         condition: service_completed_successfully
       signer:
         condition: service_started
+      db:
+        condition: service_healthy
     command: ["/usr/local/bin/api"]
     environment:
       BIND_ADDR: "0.0.0.0:8080"
       SIGNER_URL: "http://signer:8081"
-      CONSOLE_BASE_URL: "https://localhost"
+      CONSOLE_BASE_URL: "http://localhost:8080"
       LAB_AUTH: "true"
       ROOT_PATH: "/lab/trust/root.json"
       APPROVERS_PATH: "/lab/trust/approvers.signed.json"
+      DATABASE_URL: "postgres://postgres:postgres@db:5432/safe_endpoint_api"
     volumes:
       - labstate:/lab:ro
     networks: [mgmt]
@@ -53,13 +70,105 @@ services:
        "--cert", "/lab/pki/server.pem",
        "--key", "/lab/pki/server.key",
        "--client-ca", "/lab/pki/ca.pem",
-       "--trust-bundle", "/lab/trust/root.json"]
+       "--trust-bundle", "/lab/trust/root.json",
+       "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
+       "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json"]
     volumes:
       - labstate:/lab:ro
     networks: [agents]
     ports:
       - "127.0.0.1:9443:9443"
       - "127.0.0.1:9444:9444"
+
+  mirror:
+    image: nginx:alpine
+    networks: [agents]
+    volumes:
+      - ./mirror:/usr/share/nginx/html:ro
+
+  agent-ubuntu-staging:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
+
+  agent-ubuntu-prod:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
+
+  agent-debian:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
+
+  agent-rocky:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
+
+  agent-diagnose:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
+
+  agent-rollback:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    command: ["sleep", "infinity"]
 
   # Agent-side validation runner (has no mgmt access). Runs the end-to-end
   # acceptance checks against ingest + the file-mounted trust material.
@@ -74,11 +183,14 @@ services:
         condition: service_started
       signer:
         condition: service_started
+      db:
+        condition: service_healthy
     command: ["/usr/local/bin/lab-e2e.sh"]
     environment:
       INGEST_HOST: ingest
       INGEST_ENROLL_PORT: "9443"
       INGEST_MTLS_PORT: "9444"
+      API_URL: "http://api:8080"
     volumes:
       - labstate:/lab
     networks: [agents, mgmt]

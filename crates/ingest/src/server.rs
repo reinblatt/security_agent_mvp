@@ -65,7 +65,8 @@ fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
 
 fn peer_spiffe_uri<S>(tls: &tokio_rustls::server::TlsStream<S>) -> Option<String> {
     let (_, conn) = tls.get_ref();
-    let cert = conn.peer_certificates()?.first()?;
+    let certs = conn.peer_certificates()?;
+    let cert = certs.first()?;
     pki::san::extract_spiffe_uri_from_cert_der(cert.as_ref()).ok()
 }
 

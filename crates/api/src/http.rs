@@ -12,7 +12,8 @@
 
 use crate::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
@@ -105,15 +106,27 @@ impl axum::response::IntoResponse for HttpError {
 
 pub fn router(state: ApiState) -> Router {
     Router::new()
+        .route("/", get(console_index))
+        .route("/console", get(console_index))
         .route("/healthz", get(|| async { "ok" }))
         .route("/mcp/tools", get(tools))
         .route("/mcp/tools/{name}", post(propose_tool))
         .route("/mcp/jobs/{id}", get(get_job))
-        .route("/jobs/{id}", get(console_job))
+        .route("/jobs/{id}", get(console_index))
+        .route("/jobs/{id}/view", get(console_job))
         .route("/jobs/{id}/challenge", get(approval_challenge))
         .route("/jobs/{id}/approve", post(approve_job))
         .with_state(state)
 }
+
+async fn console_index() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Html(CONSOLE_HTML),
+    )
+}
+
+const CONSOLE_HTML: &str = include_str!("../../console/index.html");
 
 fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
     if !state.lab_auth {
@@ -433,7 +446,7 @@ mod tests {
         let (status, body) =
             post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
         assert_eq!(status, StatusCode::OK, "body={body}");
-        let uri = format!("/jobs/{}", body["job_id"].as_str().unwrap());
+        let uri = format!("/jobs/{}/view", body["job_id"].as_str().unwrap());
         let (status, view) = get(&app, &uri, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(view["action"], "restart_service");

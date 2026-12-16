@@ -1,6 +1,6 @@
 # Builds the full lab image (services + agent + keyctl) for docker-compose.
 # Usage: docker compose -f lab/compose.lab.yml build
-FROM rust:1.85-bookworm AS builder
+FROM rust:1-bookworm AS builder
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     pkg-config libssl-dev ca-certificates cmake clang make \
  && rm -rf /var/lib/apt/lists/*
@@ -22,4 +22,5 @@ COPY --from=builder /src/target/release/keyctl /usr/local/bin/keyctl
 COPY --from=builder /src/target/release/agent /usr/local/bin/agent
 COPY crates/console/index.html /app/console/index.html
 COPY lab/scripts/lab-init.sh /usr/local/bin/lab-init.sh
-RUN chmod +x /usr/local/bin/lab-init.sh
+COPY lab/scripts/lab-e2e.sh /usr/local/bin/lab-e2e.sh
+RUN chmod +x /usr/local/bin/lab-init.sh /usr/local/bin/lab-e2e.sh

@@ -12,7 +12,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--bootstrap-token <json>]");
     ExitCode::from(2)
 }
 
@@ -34,7 +34,57 @@ async fn main() -> ExitCode {
         .map(|b| String::from_utf8_lossy(&b).to_string())
         .unwrap_or_default();
 
-    let service = IngestService::new(trust_bundle);
+    let mut service = IngestService::new(trust_bundle);
+    if let Some(token_path) = arg_value(&args, "--bootstrap-token") {
+        let raw = match std::fs::read(&token_path) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("read bootstrap token {token_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let v: serde_json::Value = match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("bad bootstrap token json {token_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let rec = match v.get("record") {
+            Some(r) => r.clone(),
+            None => {
+                eprintln!("bootstrap token missing record: {token_path}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let record: pki::EnrollmentTokenRecord = match serde_json::from_value(rec) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("bad bootstrap token record {token_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        service.insert_token(record);
+        eprintln!("loaded bootstrap token from {token_path}");
+    }
+    if let Some(agent_path) = arg_value(&args, "--bootstrap-agent") {
+        let raw = match std::fs::read(&agent_path) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("read bootstrap agent {agent_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let record: pki::EnrollmentRecord = match serde_json::from_slice(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("bad bootstrap agent json {agent_path}: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        service.insert_agent(record);
+        eprintln!("loaded bootstrap agent from {agent_path}");
+    }
     let server = IngestServer::new(service);
     let enroll_listener = match tokio::net::TcpListener::bind(&enroll_addr).await {
         Ok(l) => l,

@@ -74,6 +74,10 @@ impl IngestService {
         self.store.insert_token(record);
     }
 
+    pub fn insert_agent(&mut self, record: pki::EnrollmentRecord) {
+        self.store.insert_agent(record);
+    }
+
     pub fn reset_agent(&mut self, agent_id: &str) -> bool {
         self.store.reset_agent(agent_id)
     }
