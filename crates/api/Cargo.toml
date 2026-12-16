@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "api"
+path = "src/main.rs"
+
 [dependencies]
 proto.workspace = true
 crypto.workspace = true

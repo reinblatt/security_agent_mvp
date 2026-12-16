@@ -31,7 +31,10 @@ impl UpatchManifest {
         if self.packages.is_empty() {
             return Err(TrustError::Malformed("packages required".into()));
         }
-        if hex::decode(&self.artifact_sha256).map(|b| b.len() != 32).unwrap_or(true) {
+        if hex::decode(&self.artifact_sha256)
+            .map(|b| b.len() != 32)
+            .unwrap_or(true)
+        {
             return Err(TrustError::Malformed("invalid artifact_sha256".into()));
         }
         if self.artifact_len == 0 {
@@ -58,15 +61,21 @@ pub fn verify_upatch_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use crate::{RoleKeys, RootMetadata, SignedMetadata, Trust, ROLE_ROOT};
+    use std::collections::BTreeMap;
 
     fn setup() -> (Trust, crypto::HybridSecretKey) {
         let root_key = crypto::HybridSecretKey::generate();
         let module_key = crypto::HybridSecretKey::generate();
         let mut roles = BTreeMap::new();
-        roles.insert(ROLE_ROOT.to_string(), RoleKeys::single_hybrid(&root_key.public_key()));
-        roles.insert(ROLE_MODULE_SIGNER.to_string(), RoleKeys::single_hybrid(&module_key.public_key()));
+        roles.insert(
+            ROLE_ROOT.to_string(),
+            RoleKeys::single_hybrid(&root_key.public_key()),
+        );
+        roles.insert(
+            ROLE_MODULE_SIGNER.to_string(),
+            RoleKeys::single_hybrid(&module_key.public_key()),
+        );
         let root = RootMetadata {
             version: 1,
             expires_at: 4_102_444_800,

@@ -1,0 +1,93 @@
+name: lab
+services:
+  init:
+    build:
+      context: ..
+      dockerfile: lab/dockerfiles/Dockerfile.lab
+    image: safe-endpoint-lab:local
+    command: ["/usr/local/bin/lab-init.sh", "/lab"]
+    volumes:
+      - labstate:/lab
+
+  signer:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command: ["/usr/local/bin/signer", "serve", "--key", "/lab/trust/keys/job-signer.json", "--addr", "0.0.0.0:8081"]
+    volumes:
+      - labstate:/lab:ro
+    networks: [mgmt]
+    expose: ["8081"]
+
+  api:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      signer:
+        condition: service_started
+    command: ["/usr/local/bin/api"]
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      SIGNER_URL: "http://signer:8081"
+      CONSOLE_BASE_URL: "https://localhost"
+      LAB_AUTH: "true"
+      ROOT_PATH: "/lab/trust/root.json"
+      APPROVERS_PATH: "/lab/trust/approvers.signed.json"
+    volumes:
+      - labstate:/lab:ro
+    networks: [mgmt]
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  ingest:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      ["/usr/local/bin/ingest",
+       "--enroll-addr", "0.0.0.0:9443",
+       "--mtls-addr", "0.0.0.0:9444",
+       "--cert", "/lab/pki/server.pem",
+       "--key", "/lab/pki/server.key",
+       "--client-ca", "/lab/pki/ca.pem",
+       "--trust-bundle", "/lab/trust/root.json"]
+    volumes:
+      - labstate:/lab:ro
+    networks: [agents]
+    ports:
+      - "127.0.0.1:9443:9443"
+      - "127.0.0.1:9444:9444"
+
+  # Agent-side validation runner (has no mgmt access). Runs the end-to-end
+  # acceptance checks against ingest + the file-mounted trust material.
+  test-runner:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+      api:
+        condition: service_started
+      signer:
+        condition: service_started
+    command: ["/usr/local/bin/lab-e2e.sh"]
+    environment:
+      INGEST_HOST: ingest
+      INGEST_ENROLL_PORT: "9443"
+      INGEST_MTLS_PORT: "9444"
+    volumes:
+      - labstate:/lab
+    networks: [agents, mgmt]
+
+volumes:
+  labstate:
+
+networks:
+  mgmt:
+    driver: bridge
+  agents:
+    driver: bridge

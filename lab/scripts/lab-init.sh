@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lab bootstrap (runs inside the lab container).
+# Generates: trust metadata (keyctl), a private CA, ingest server cert, and a
+# pre-enrolled agent client cert + identity. Also writes a one-time enrollment
+# token record for the enroll-flow test.
+#
+# Outputs under /lab (mounted volume):
+#   trust/root.json policy.signed.json approvers.signed.json keys/...
+#   pki/ca.pem pki/ca.key pki/server.pem pki/server.key pki/server-pin.hex
+#   agent/identity.json agent/client.pem agent/client.key agent/agent-id
+#   ingest/bootstrap-token.json
+
+OUT="${1:-/lab}"
+mkdir -p "$OUT/pki" "$OUT/agent" "$OUT/ingest"
+
+echo "[lab-init] generating trust metadata..."
+keyctl lab-init --out "$OUT/trust"
+
+echo "[lab-init] generating private CA + server cert..."
+cd "$OUT/pki"
+# CA
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -keyout ca.key -out ca.pem -days 30 -nodes -subj "/CN=safe-endpoint-lab-ca" >/dev/null 2>&1
+
+# Ingest server cert (SAN DNS:ingest + localhost for host-side tests)
+cat > server.ext <<'EOF'
+subjectAltName=DNS:ingest,DNS:localhost
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -keyout server.key -out server.csr -nodes -subj "/CN=ingest" >/dev/null 2>&1
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+  -out server.pem -days 30 -sha256 -extfile server.ext >/dev/null 2>&1
+
+# SPKI pin (SHA-256 of DER SPKI) for the server cert
+openssl x509 -in server.pem -pubkey -noout \
+  | openssl pkey -pubin -outform der \
+  | openssl dgst -sha256 -binary \
+  | xxd -p -c 256 > server-pin.hex
+
+echo "[lab-init] generating agent identity + client cert..."
+# Agent identity key (hybrid) - agent derives its own ID from this key.
+agent id --key "$OUT/agent/identity.json" >/dev/null
+AGENT_ID=$(agent id --key "$OUT/agent/identity.json" | sed -n 's/^agent_id: //p')
+echo -n "$AGENT_ID" > "$OUT/agent/agent-id"
+echo "[lab-init] agent_id=$AGENT_ID"
+
+# Issue client cert with SPIFFE SAN binding tenant+agent_id (spec §7.1/§8).
+# We generate a fresh ECDSA key for mTLS client auth; identity binding is the
+# agent_id in the SAN (issued only after token verification in real enroll).
+# For the pre-provisioned lab agent we sign directly with the lab CA.
+cat > "$OUT/agent/client.ext" <<EOF
+subjectAltName=URI:spiffe://safe-endpoint.local/tenant/tenant-a/agent/${AGENT_ID}
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -keyout "$OUT/agent/client.key" -out "$OUT/agent/client.csr" -nodes -subj "/CN=${AGENT_ID}" >/dev/null 2>&1
+openssl x509 -req -in "$OUT/agent/client.csr" -CA "$OUT/pki/ca.pem" -CAkey "$OUT/pki/ca.key" -CAcreateserial \
+  -out "$OUT/agent/client.pem" -days 7 -sha256 -extfile "$OUT/agent/client.ext" >/dev/null 2>&1
+
+# A bootstrap enrollment token record for the enroll-flow test (single-use).
+# ingest can load this at startup (lab-only).
+TOKEN=$(openssl rand -hex 32)
+TOKEN_HASH=$(printf '%s' "$TOKEN" | openssl dgst -sha256 -binary | xxd -p -c 256)
+cat > "$OUT/ingest/bootstrap-token.json" <<EOF
+{
+  "token": "${TOKEN}",
+  "record": {
+    "token_hash_hex": "${TOKEN_HASH}",
+    "tenant_id": "tenant-a",
+    "env": "prod",
+    "max_uses": 1,
+    "uses": 0,
+    "expires_at": 4102444800,
+    "created_by": "lab-init"
+  }
+}
+EOF
+
+echo "[lab-init] done."

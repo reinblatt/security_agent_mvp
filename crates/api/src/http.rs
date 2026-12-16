@@ -91,9 +91,7 @@ impl axum::response::IntoResponse for HttpError {
             }
             HttpError::Api(ApiError::Rbac(_)) => StatusCode::FORBIDDEN,
             HttpError::Api(_) => StatusCode::BAD_REQUEST,
-            HttpError::Signer(_) | HttpError::NowUnavailable => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            HttpError::Signer(_) | HttpError::NowUnavailable => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (
             status,
@@ -196,7 +194,9 @@ async fn console_job(
         "approvals": rec.approvals,
     });
     if let Some(envelope) = rec.envelope {
-        let payload = envelope.payload_bytes().map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+        let payload = envelope
+            .payload_bytes()
+            .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
         let body: JobBody = serde_json::from_slice(&payload)
             .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
         view["job_body"] = serde_json::to_value(body)
@@ -237,9 +237,10 @@ async fn approve_job(
     Path(id): Path<String>,
     Json(req): Json<ApproveRequest>,
 ) -> Result<Json<JobRecord>, HttpError> {
-    let (body, approvals) = state
-        .service
-        .approve_with_assertions(&id, &req.env, now(), &req.assertions)?;
+    let (body, approvals) =
+        state
+            .service
+            .approve_with_assertions(&id, &req.env, now(), &req.assertions)?;
     let envelope = sign_via_signer(&state, &body, &approvals).await?;
     let rec = state
         .service
@@ -279,7 +280,10 @@ pub fn tool_param_schema(name: &str) -> Option<serde_json::Value> {
 }
 
 /// Convenience helper for callers that need to build a typed param value.
-pub fn parse_params(action: proto::Action, value: serde_json::Value) -> Result<ActionParams, String> {
+pub fn parse_params(
+    action: proto::Action,
+    value: serde_json::Value,
+) -> Result<ActionParams, String> {
     ActionParams::from_value(action, value).map_err(|e| e.to_string())
 }
 
@@ -294,8 +298,12 @@ mod tests {
 
     fn state(signer_url: &str) -> ApiState {
         let svc = ApiService::new("https://console.example", 1, 1);
-        let ai = Principal { kind: PrincipalKind::AiAgent, id: "ai-1".into() };
-        svc.grant(ai, crate::Permission::Propose(Action::RestartService)).unwrap();
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        svc.grant(ai, crate::Permission::Propose(Action::RestartService))
+            .unwrap();
         ApiState {
             service: svc,
             signer: Arc::new(Client::new()),
@@ -304,20 +312,35 @@ mod tests {
         }
     }
 
-    async fn get(app: &Router, uri: &str, principal: Option<&str>) -> (StatusCode, serde_json::Value) {
+    async fn get(
+        app: &Router,
+        uri: &str,
+        principal: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
         let mut req = Request::builder().uri(uri);
         if let Some(p) = principal {
             req = req.header("x-safe-principal", p);
         }
-        let resp = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         let status = resp.status();
         let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let value = serde_json::from_slice(&body).unwrap_or(json!(null));
         (status, value)
     }
 
-    async fn post(app: &Router, uri: &str, principal: Option<&str>, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
-        let mut req = Request::builder().method("POST").uri(uri)
+    async fn post(
+        app: &Router,
+        uri: &str,
+        principal: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(uri)
             .header("content-type", "application/json");
         if let Some(p) = principal {
             req = req.header("x-safe-principal", p);
@@ -330,7 +353,12 @@ mod tests {
         let status = resp.status();
         let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("post {uri}: {status} body={:?} ({e})", String::from_utf8_lossy(&bytes)))
+            .map_err(|e| {
+                format!(
+                    "post {uri}: {status} body={:?} ({e})",
+                    String::from_utf8_lossy(&bytes)
+                )
+            })
             .unwrap();
         (status, value)
     }
@@ -368,13 +396,8 @@ mod tests {
         let (status, _) = post(&app, "/mcp/tools/restart_service", None, call.clone()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        let (status, body) = post(
-            &app,
-            "/mcp/tools/restart_service",
-            Some(&ai_header()),
-            call,
-        )
-        .await;
+        let (status, body) =
+            post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["state"], "awaiting_approval");
         let job_id = body["job_id"].as_str().unwrap();
@@ -407,7 +430,8 @@ mod tests {
             "tenant_id": "t1", "agent_id": "a1", "env": "prod",
             "params": {"name": "nginx"}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}
         });
-        let (status, body) = post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
+        let (status, body) =
+            post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
         assert_eq!(status, StatusCode::OK, "body={body}");
         let uri = format!("/jobs/{}", body["job_id"].as_str().unwrap());
         let (status, view) = get(&app, &uri, None).await;

@@ -25,14 +25,23 @@ pub fn deploy_upatch(
     params: &DeployUpatchParams,
 ) -> Result<(UpatchManifest, UpatchReport), ActionError> {
     if !policy.action_allowed(proto::Action::DeployUpatch) {
-        return Err(ActionError::ServiceDenied("deploy_upatch not allowed".into()));
+        return Err(ActionError::ServiceDenied(
+            "deploy_upatch not allowed".into(),
+        ));
     }
-    let signed_bytes = proto::b64_decode(&params.manifest)
-        .map_err(|e| ActionError::Command { program: "upatch".into(), message: format!("bad manifest base64: {e}") })?;
-    let signed: SignedMetadata = serde_json::from_slice(&signed_bytes)
-        .map_err(|e| ActionError::Command { program: "upatch".into(), message: format!("bad manifest json: {e}") })?;
-    let manifest = verify_upatch_manifest(trust, &signed)
-        .map_err(|e| ActionError::Command { program: "upatch".into(), message: format!("manifest verify failed: {e}") })?;
+    let signed_bytes = proto::b64_decode(&params.manifest).map_err(|e| ActionError::Command {
+        program: "upatch".into(),
+        message: format!("bad manifest base64: {e}"),
+    })?;
+    let signed: SignedMetadata =
+        serde_json::from_slice(&signed_bytes).map_err(|e| ActionError::Command {
+            program: "upatch".into(),
+            message: format!("bad manifest json: {e}"),
+        })?;
+    let manifest = verify_upatch_manifest(trust, &signed).map_err(|e| ActionError::Command {
+        program: "upatch".into(),
+        message: format!("manifest verify failed: {e}"),
+    })?;
 
     // Enforce allowed packages if policy restricts them.
     if !policy.allowed_packages.is_empty() {
@@ -62,14 +71,23 @@ pub fn deploy_upatch(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use trust::{PolicyBundle, RoleKeys, RootMetadata, SignedMetadata, Trust, UpatchManifest, ROLE_MODULE_SIGNER, ROLE_ROOT};
+    use trust::{
+        PolicyBundle, RoleKeys, RootMetadata, SignedMetadata, Trust, UpatchManifest,
+        ROLE_MODULE_SIGNER, ROLE_ROOT,
+    };
 
     fn setup() -> (Trust, crypto::HybridSecretKey) {
         let root_key = crypto::HybridSecretKey::generate();
         let module_key = crypto::HybridSecretKey::generate();
         let mut roles = BTreeMap::new();
-        roles.insert(ROLE_ROOT.to_string(), RoleKeys::single_hybrid(&root_key.public_key()));
-        roles.insert(ROLE_MODULE_SIGNER.to_string(), RoleKeys::single_hybrid(&module_key.public_key()));
+        roles.insert(
+            ROLE_ROOT.to_string(),
+            RoleKeys::single_hybrid(&root_key.public_key()),
+        );
+        roles.insert(
+            ROLE_MODULE_SIGNER.to_string(),
+            RoleKeys::single_hybrid(&module_key.public_key()),
+        );
         let root = RootMetadata {
             version: 1,
             expires_at: 4_102_444_800,
@@ -105,7 +123,9 @@ mod tests {
             allowed_patch_scopes: vec![],
             allowed_packages: vec!["openssl".into()],
         };
-        let params = proto::DeployUpatchParams { manifest: signed_b64 };
+        let params = proto::DeployUpatchParams {
+            manifest: signed_b64,
+        };
         let (m, report) = deploy_upatch(&trust, &policy, &params).unwrap();
         assert_eq!(m.cve_id, "CVE-2024-0001");
         assert!(report.applied && report.stub);

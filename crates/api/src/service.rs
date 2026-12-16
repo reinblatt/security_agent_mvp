@@ -484,10 +484,12 @@ mod tests {
     fn assess_vulns_uses_seed_and_catalog() {
         let svc = ApiService::new("https://console.local", 1, 1);
         let seed = NvdSeed::from_json(include_bytes!("../testdata/nvd_seed.json")).unwrap();
-        let catalog = PatchCatalog::from_json(include_bytes!("../testdata/patch_catalog.json")).unwrap();
-        let inv = vec![
-            Package { name: "openssl".into(), version: "3.0.2".into() },
-        ];
+        let catalog =
+            PatchCatalog::from_json(include_bytes!("../testdata/patch_catalog.json")).unwrap();
+        let inv = vec![Package {
+            name: "openssl".into(),
+            version: "3.0.2".into(),
+        }];
         let (findings, candidates) = svc.assess_vulns(&inv, &seed, &catalog);
         assert!(!findings.is_empty());
         assert!(!candidates.is_empty());
