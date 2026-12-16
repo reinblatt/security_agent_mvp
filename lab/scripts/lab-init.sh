@@ -39,11 +39,11 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
 openssl x509 -in server.pem -pubkey -noout \
   | openssl pkey -pubin -outform der \
   | openssl dgst -sha256 -binary \
-  | xxd -p -c 256 > server-pin.hex
+  | od -An -tx1 | tr -d ' \n' > server-pin.hex
 
 echo "[lab-init] generating agent identity + client cert..."
 # Agent identity key (hybrid) - agent derives its own ID from this key.
-agent id --key "$OUT/agent/identity.json" >/dev/null
+keyctl keygen --out "$OUT/agent/identity.json" >/dev/null
 AGENT_ID=$(agent id --key "$OUT/agent/identity.json" | sed -n 's/^agent_id: //p')
 echo -n "$AGENT_ID" > "$OUT/agent/agent-id"
 echo "[lab-init] agent_id=$AGENT_ID"
@@ -65,7 +65,7 @@ openssl x509 -req -in "$OUT/agent/client.csr" -CA "$OUT/pki/ca.pem" -CAkey "$OUT
 # A bootstrap enrollment token record for the enroll-flow test (single-use).
 # ingest can load this at startup (lab-only).
 TOKEN=$(openssl rand -hex 32)
-TOKEN_HASH=$(printf '%s' "$TOKEN" | openssl dgst -sha256 -binary | xxd -p -c 256)
+TOKEN_HASH=$(printf '%s' "$TOKEN" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d ' \n')
 cat > "$OUT/ingest/bootstrap-token.json" <<EOF
 {
   "token": "${TOKEN}",

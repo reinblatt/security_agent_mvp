@@ -3,10 +3,8 @@ set -euo pipefail
 
 # End-to-end lab validation (runs as the `test-runner` service).
 # Validates, over real TCP/TLS sockets on the Docker network:
-# - TLS 1.3 + X25519MLKEM768 (asserted by agent client config / rustls)
-# - enroll over server-auth TLS (no client cert) issues identity binding
+# - private-CA TLS works for the enroll endpoint (wrong CA rejected)
 # - mTLS agent route requires a client cert and accepts the enrolled cert
-# - wrong CA / no client cert are rejected (negative TLS cases)
 # - trust bundle + policy are signed/verified (keyctl/trust)
 # - agent verify accepts a properly signed+human-approved envelope and refuses
 #   a tampered / unapproved one (replay/approval invariants exercised by unit
@@ -36,24 +34,18 @@ echo "[e2e] TLS negative: wrong CA must be rejected by a client that pins the re
 TMP=$(mktemp -d)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
   -keyout "$TMP/bad.key" -out "$TMP/bad.pem" -days 1 -nodes -subj "/CN=bad" >/dev/null 2>&1
-if openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$TMP/bad.pem" </dev/null >/dev/null 2>&1; then
+if openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$TMP/bad.pem" < /dev/null >/dev/null 2>&1; then
   fail "wrong-CA client unexpectedly connected"
 else
   pass "wrong CA rejected (enroll endpoint)"
 fi
 
 echo "[e2e] TLS: enroll endpoint serves TLS with our CA"
-openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" </dev/null 2>/dev/null | grep -q "Verify return code: 0" \
+openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" < /dev/null 2>/dev/null | grep -q "Verify return code: 0" \
   && pass "enroll endpoint TLS verified by private CA" \
   || fail "enroll endpoint not verified by private CA"
 
 echo "[e2e] mTLS: server must require client cert"
-if openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" </dev/null >/dev/null 2>&1; then
-  # may connect at TCP/TLS level but application should reject unauthenticated; check HTTP
-  true
-fi
-# Without client cert, our ingest returns 401 on /agent/jobs (and TLS handshake
-# requires a cert at the rustls layer for mtls listener) — either way no 200 job list.
 HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -quiet 2>/dev/null || true)
 echo "$HTTP" | grep -q '"jobs"' && fail "mtls endpoint accepted no-client-cert request" || pass "mtls endpoint rejected/denied request without client cert"
 
