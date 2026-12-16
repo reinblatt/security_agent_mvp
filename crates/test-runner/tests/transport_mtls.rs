@@ -139,11 +139,13 @@ fn make_client_cert(dir: &std::path::Path, ca: &str, name: &str, uri: &str) {
 }
 
 fn spki_pin(cert_pem_path: &std::path::Path) -> String {
+    // `sh` mangles Windows backslash paths; forward slashes work for the
+    // openssl binaries on both native Windows and POSIX.
+    let cert_arg = cert_pem_path.to_string_lossy().replace('\\', "/");
     let out = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "openssl x509 -in {} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | xxd -p -c 256",
-            cert_pem_path.display()
+            "openssl x509 -in '{cert_arg}' -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | xxd -p -c 256",
         ))
         .output()
         .unwrap();

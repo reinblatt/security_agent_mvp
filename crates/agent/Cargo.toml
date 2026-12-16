@@ -16,6 +16,7 @@ path = "src/main.rs"
 proto.workspace = true
 crypto.workspace = true
 trust.workspace = true
+agent-actions.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

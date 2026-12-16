@@ -18,7 +18,9 @@ use pki::{
     parse_agent_san_uri, AgentIdentity, EnrollmentRecord, EnrollmentRequest, EnrollmentStore,
     PkiError,
 };
+use proto::{AgentJobs, Envelope, JobResultReport};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -59,6 +61,16 @@ pub struct IngestService {
     store: EnrollmentStore,
     trust_bundle: String,
     next_serial: u64,
+    /// Dispatched-but-undelivered job envelopes per agent (§11).
+    jobs: BTreeMap<String, VecDeque<Envelope>>,
+    /// Results posted by agents, keyed by job_id.
+    results: BTreeMap<String, JobResultReport>,
+    /// Which agent each dispatched job_id was queued for (result binding).
+    job_agents: BTreeMap<String, String>,
+    /// Lab-only dispatch token guarding `POST /dispatch` on the enroll
+    /// listener. `None` disables the endpoint entirely (production: the
+    /// control plane pushes over internal mTLS instead).
+    dispatch_token: Option<String>,
 }
 
 impl IngestService {
@@ -67,7 +79,85 @@ impl IngestService {
             store: EnrollmentStore::default(),
             trust_bundle: trust_bundle.into(),
             next_serial: 1,
+            jobs: BTreeMap::new(),
+            results: BTreeMap::new(),
+            job_agents: BTreeMap::new(),
+            dispatch_token: None,
         }
+    }
+
+    /// Enable the lab-only `POST /dispatch` endpoint. Pass `None` to disable.
+    pub fn set_dispatch_token(&mut self, token: Option<String>) {
+        self.dispatch_token = token;
+    }
+
+    pub fn dispatch_token(&self) -> Option<&str> {
+        self.dispatch_token.as_deref()
+    }
+
+    /// Queue a signed envelope for an enrolled, unrevoked agent.
+    pub fn enqueue_job(&mut self, agent_id: &str, envelope: Envelope) -> Result<(), IngestError> {
+        let agent = self
+            .store
+            .get_agent(agent_id)
+            .ok_or(IngestError::BadRequest("unknown agent"))?;
+        if agent.revoked {
+            return Err(IngestError::BadRequest("agent revoked"));
+        }
+        if let Ok(body) = envelope.job_body() {
+            self.job_agents
+                .insert(body.job_id.clone(), agent_id.to_string());
+        }
+        self.jobs
+            .entry(agent_id.to_string())
+            .or_default()
+            .push_back(envelope);
+        Ok(())
+    }
+
+    /// Drain the pending queue for `agent_id` (delivery = dequeue).
+    pub fn pending_jobs(&mut self, agent_id: &str) -> Vec<Envelope> {
+        self.jobs
+            .get_mut(agent_id)
+            .map(|q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn jobs_response(&mut self, id: &AgentIdentity) -> AgentJobs {
+        AgentJobs {
+            agent_id: id.agent_id.clone(),
+            tenant_id: id.tenant_id.clone(),
+            jobs: self.pending_jobs(&id.agent_id),
+        }
+    }
+
+    /// Record a result posted by an authenticated agent. The agent identity
+    /// comes from the verified client-cert SAN, never the body.
+    pub fn record_result(
+        &mut self,
+        agent_id: &str,
+        report: JobResultReport,
+    ) -> Result<(), IngestError> {
+        if report.job_id.is_empty() {
+            return Err(IngestError::BadRequest("missing job_id"));
+        }
+        if let Some(owner) = self.job_agents.get(&report.job_id) {
+            if owner != agent_id {
+                return Err(IngestError::IdentityMismatch);
+            }
+        }
+        self.results.insert(report.job_id.clone(), report);
+        Ok(())
+    }
+
+    /// All recorded results (lab/test inspection).
+    pub fn results(&self) -> Vec<JobResultReport> {
+        self.results.values().cloned().collect()
+    }
+
+    /// Results for one job.
+    pub fn result_for(&self, job_id: &str) -> Option<&JobResultReport> {
+        self.results.get(job_id)
     }
 
     pub fn insert_token(&mut self, record: pki::EnrollmentTokenRecord) {
@@ -252,6 +342,87 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok.agent_id, "A1");
+    }
+
+    fn envelope_for(job_id: &str) -> proto::Envelope {
+        // Minimal structurally-valid envelope; signature validity is the
+        // agent's concern, not the queue's.
+        let body = serde_json::json!({
+            "job_id": job_id,
+            "nonce": "n",
+            "tenant_id": "t1",
+            "agent_id": "A1",
+            "action": "inventory",
+            "params": {},
+            "issued_at": 1,
+            "expires_at": 100,
+            "requested_by": {"kind": "system", "id": "s"},
+            "on_behalf_of": null,
+            "policy_version": 1,
+            "trust_version": 1
+        });
+        proto::Envelope {
+            envelope_version: 1,
+            payload: proto::b64_encode(&serde_json::to_vec(&body).unwrap()),
+            signatures: vec![],
+            approvals: vec![],
+        }
+    }
+
+    fn enrolled_service() -> IngestService {
+        let mut svc = IngestService::new("trust");
+        let t = generate_token();
+        svc.insert_token(EnrollmentTokenRecord::new(
+            &t, "t1", "prod", 1, 1000, "admin",
+        ));
+        svc.enroll(&req(&t, "A1"), 900).unwrap();
+        svc
+    }
+
+    #[test]
+    fn job_queue_dispatch_and_result_binding() {
+        let mut svc = enrolled_service();
+        let env = envelope_for("job-1");
+        svc.enqueue_job("A1", env.clone()).unwrap();
+
+        // Unknown agent cannot receive jobs.
+        assert!(svc.enqueue_job("NOPE", env.clone()).is_err());
+
+        let pending = svc.pending_jobs("A1");
+        assert_eq!(pending.len(), 1);
+        // Drained: second poll is empty.
+        assert!(svc.pending_jobs("A1").is_empty());
+
+        // Result from the owning agent is accepted.
+        svc.record_result(
+            "A1",
+            JobResultReport {
+                job_id: "job-1".into(),
+                action: proto::Action::Inventory,
+                decision: "succeeded".into(),
+                reason: None,
+                result_digest: None,
+                result: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(svc.result_for("job-1").unwrap().decision, "succeeded");
+
+        // A different agent cannot report on A1's job.
+        let err = svc
+            .record_result(
+                "A2",
+                JobResultReport {
+                    job_id: "job-1".into(),
+                    action: proto::Action::Inventory,
+                    decision: "succeeded".into(),
+                    reason: None,
+                    result_digest: None,
+                    result: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, IngestError::IdentityMismatch);
     }
 
     #[test]

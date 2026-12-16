@@ -159,18 +159,21 @@ async fn propose_tool(
 ) -> Result<Json<ProposeResponse>, HttpError> {
     // Identity comes from the authenticated context, never from the JSON body.
     let requested_by = principal(&headers, &state)?;
-    let resp = state.service.propose(
-        &name,
-        ProposeRequest {
-            tenant_id: call.tenant_id,
-            agent_id: call.agent_id,
-            env: call.env,
-            params: call.params,
-            requested_by,
-            on_behalf_of: call.on_behalf_of,
-        },
-        now(),
-    )?;
+    let resp = state
+        .service
+        .propose(
+            &name,
+            ProposeRequest {
+                tenant_id: call.tenant_id,
+                agent_id: call.agent_id,
+                env: call.env,
+                params: call.params,
+                requested_by,
+                on_behalf_of: call.on_behalf_of,
+            },
+            now(),
+        )
+        .await?;
     Ok(Json(resp))
 }
 
@@ -178,11 +181,12 @@ async fn get_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<JobRecord>, HttpError> {
-    state
+    let rec = state
         .service
         .get_job(&id)
-        .map(Json)
-        .ok_or(HttpError::Api(ApiError::NotFound))
+        .await?
+        .ok_or(HttpError::Api(ApiError::NotFound))?;
+    Ok(Json(rec))
 }
 
 /// Decoded job view for the approval console. Shows the exact JobBody bytes
@@ -194,6 +198,7 @@ async fn console_job(
     let rec = state
         .service
         .get_job(&id)
+        .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
     let mut view = serde_json::json!({
         "job_id": rec.id,
@@ -231,7 +236,7 @@ async fn approval_challenge(
         .get("now")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or_else(now);
-    let (body, challenge) = state.service.prepare_approval(&id, now)?;
+    let (body, challenge) = state.service.prepare_approval(&id, now).await?;
     let (rp_id, origin) = match state.service.webauthn_config() {
         Some(cfg) => (Some(cfg.0), Some(cfg.1)),
         None => (None, None),
@@ -250,14 +255,15 @@ async fn approve_job(
     Path(id): Path<String>,
     Json(req): Json<ApproveRequest>,
 ) -> Result<Json<JobRecord>, HttpError> {
-    let (body, approvals) =
-        state
-            .service
-            .approve_with_assertions(&id, &req.env, now(), &req.assertions)?;
+    let (body, approvals) = state
+        .service
+        .approve_with_assertions(&id, &req.env, now(), &req.assertions)
+        .await?;
     let envelope = sign_via_signer(&state, &body, &approvals).await?;
     let rec = state
         .service
-        .mark_approved_with_approvals(&id, envelope, approvals, now())?;
+        .mark_approved_with_approvals(&id, envelope, approvals, now())
+        .await?;
     Ok(Json(rec))
 }
 
@@ -309,13 +315,14 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
-    fn state(signer_url: &str) -> ApiState {
+    async fn state(signer_url: &str) -> ApiState {
         let svc = ApiService::new("https://console.example", 1, 1);
         let ai = Principal {
             kind: PrincipalKind::AiAgent,
             id: "ai-1".into(),
         };
         svc.grant(ai, crate::Permission::Propose(Action::RestartService))
+            .await
             .unwrap();
         ApiState {
             service: svc,
@@ -382,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_and_tool_catalog_are_public() {
-        let app = router(state("http://127.0.0.1:1"));
+        let app = router(state("http://127.0.0.1:1").await);
         let (status, body) = get(&app, "/healthz", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, json!(null)); // plain-text body
@@ -401,7 +408,7 @@ mod tests {
 
     #[tokio::test]
     async fn propose_requires_authenticated_principal() {
-        let app = router(state("http://127.0.0.1:1"));
+        let app = router(state("http://127.0.0.1:1").await);
         let call = json!({
             "tenant_id": "t1", "agent_id": "a1", "env": "prod",
             "params": {"name": "nginx"}, "requested_by": {"kind": "ai_agent", "id": "spoof"}
@@ -424,7 +431,7 @@ mod tests {
 
     #[tokio::test]
     async fn lab_auth_can_be_disabled() {
-        let mut st = state("http://127.0.0.1:1");
+        let mut st = state("http://127.0.0.1:1").await;
         st.lab_auth = false;
         let app = router(st);
         let call = json!({
@@ -437,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn console_view_shows_decoded_body_fields() {
-        let st = state("http://127.0.0.1:1");
+        let st = state("http://127.0.0.1:1").await;
         let app = router(st);
         let call = json!({
             "tenant_id": "t1", "agent_id": "a1", "env": "prod",
@@ -458,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_tool_is_bad_request() {
-        let app = router(state("http://127.0.0.1:1"));
+        let app = router(state("http://127.0.0.1:1").await);
         let call = json!({
             "tenant_id": "t1", "agent_id": "a1", "env": "prod",
             "params": {}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}

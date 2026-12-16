@@ -293,6 +293,59 @@ fn health_ok(runner: &dyn CommandRunner, services: &[String]) -> bool {
     true
 }
 
+/// `apply_patch` variant: install only the named packages (§10), with the same
+/// snapshot / health-check / rollback discipline as [`apply_with_rollback`].
+pub fn apply_packages_with_rollback(
+    runner: &dyn CommandRunner,
+    _policy: &PolicyBundle,
+    manager: PackageManager,
+    packages: &[String],
+    snapshot_dir: &Path,
+    health_services: &[String],
+) -> Result<PatchReport, ActionError> {
+    if packages.is_empty() {
+        return Err(ActionError::UnsafeToken("empty package list".into()));
+    }
+    for pkg in packages {
+        if !crate::safe_argument(pkg) {
+            return Err(ActionError::UnsafeToken(pkg.clone()));
+        }
+    }
+    let snapshot = create_snapshot(runner, manager, snapshot_dir)?;
+    let commands = plan(manager, PatchScope::Security, Some(packages));
+    for cmd in &commands {
+        runner.run(&cmd.program, &cmd.args)?;
+    }
+    let ok = health_ok(runner, health_services);
+    let mut rolled_back = false;
+    if !ok {
+        for cmd in plan_rollback(&snapshot) {
+            runner.run(&cmd.program, &cmd.args)?;
+        }
+        rolled_back = true;
+    }
+    Ok(PatchReport {
+        snapshot_id: snapshot.snapshot_id,
+        commands,
+        health_ok: ok,
+        rolled_back,
+        reboot_required: !ok,
+    })
+}
+
+/// Load a snapshot previously written by [`create_snapshot`]. The id comes from
+/// a signed job parameter, so it is restricted to a safe single path segment —
+/// no traversal outside `dir` is possible.
+pub fn load_snapshot(dir: &Path, snapshot_id: &str) -> Result<SnapshotRecord, ActionError> {
+    if !crate::safe_argument(snapshot_id) || snapshot_id.contains('/') || snapshot_id.contains('.')
+    {
+        return Err(ActionError::UnsafeToken(snapshot_id.to_string()));
+    }
+    let path = dir.join(format!("{snapshot_id}.json"));
+    let data = std::fs::read(&path)?;
+    serde_json::from_slice(&data).map_err(|e| ActionError::Io(e.to_string()))
+}
+
 /// Snapshot, apply, health-check, and roll back on failure (§10.1).
 pub fn apply_with_rollback(
     runner: &dyn CommandRunner,
@@ -415,6 +468,102 @@ mod tests {
         assert!(path.exists());
         let back: SnapshotRecord = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(back.packages.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_packages_uses_explicit_package_list() {
+        let dir = std::env::temp_dir().join(format!("patch-explicit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let policy = PolicyBundle {
+            version: 1,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![proto::Action::ApplyPatch],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![],
+            allowed_packages: vec![],
+        };
+        let pkgs = vec!["openssl".to_string(), "curl".to_string()];
+        let report =
+            apply_packages_with_rollback(&runner, &policy, PackageManager::Apt, &pkgs, &dir, &[])
+                .unwrap();
+        assert!(report.health_ok);
+        assert!(!report.rolled_back);
+        let calls = runner.calls.borrow();
+        let install = calls
+            .iter()
+            .find(|(p, a)| p == "apt-get" && a.iter().any(|x| x == "install"))
+            .expect("expected apt-get install");
+        assert!(install.1.iter().any(|a| a == "openssl"));
+        assert!(install.1.iter().any(|a| a == "curl"));
+        assert!(install.1.iter().any(|a| a == "--only-upgrade"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_packages_rejects_empty_and_unsafe() {
+        let dir = std::env::temp_dir().join(format!("patch-explicit-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let policy = PolicyBundle {
+            version: 1,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![],
+            allowed_packages: vec![],
+        };
+        assert!(apply_packages_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            &[],
+            &dir,
+            &[],
+        )
+        .is_err());
+        assert!(apply_packages_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            &["bad;rm".to_string()],
+            &dir,
+            &[],
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_snapshot_roundtrip_and_traversal() {
+        let dir = std::env::temp_dir().join(format!("patch-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let snap = create_snapshot(&runner, PackageManager::Apt, &dir).unwrap();
+        let back = load_snapshot(&dir, &snap.snapshot_id).unwrap();
+        assert_eq!(back.snapshot_id, snap.snapshot_id);
+
+        for bad in ["../x", "a/b", "with.dot", ""] {
+            assert!(
+                load_snapshot(&dir, bad).is_err(),
+                "{bad} should be rejected"
+            );
+        }
+        assert!(load_snapshot(&dir, "nonexistent-id").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

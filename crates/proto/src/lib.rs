@@ -534,6 +534,44 @@ impl Envelope {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Agent <-> ingest job dispatch wire types (§11)
+// ---------------------------------------------------------------------------
+
+/// Response to `GET /agent/jobs`: envelopes dispatched to this agent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentJobs {
+    pub agent_id: String,
+    pub tenant_id: String,
+    pub jobs: Vec<Envelope>,
+}
+
+/// Result of executing (or refusing) one job, posted to `POST /agent/result`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobResultReport {
+    pub job_id: String,
+    pub action: Action,
+    /// `succeeded`, `failed`, or `refused`.
+    pub decision: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// hex SHA-256 of the canonical result JSON, when a result exists.
+    #[serde(default)]
+    pub result_digest: Option<String>,
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
+}
+
+/// Control-plane -> ingest dispatch request (lab shim, token-guarded).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchRequest {
+    pub agent_id: String,
+    pub envelope: Envelope,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

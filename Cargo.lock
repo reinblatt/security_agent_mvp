@@ -6,6 +6,7 @@ version = 4
 name = "agent"
 version = "0.1.0"
 dependencies = [
+ "agent-actions",
  "crypto",
  "hex",
  "proto",
@@ -1025,6 +1026,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pki",
+ "proto",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",

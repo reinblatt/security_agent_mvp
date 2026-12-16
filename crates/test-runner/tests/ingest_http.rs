@@ -141,11 +141,25 @@ async fn http_post(
     path: &str,
     body: &str,
 ) -> (String, String) {
+    http_post_headers(addr, cfg, path, &[], body).await
+}
+
+async fn http_post_headers(
+    addr: std::net::SocketAddr,
+    cfg: Arc<rustls::ClientConfig>,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> (String, String) {
     let connector = TlsConnector::from(cfg);
     let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let server_name = ServerName::try_from("localhost").unwrap().to_owned();
     let mut tls = connector.connect(server_name, stream).await.unwrap();
-    let req = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+    let mut req = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str(&format!("\r\n{body}"));
     tls.write_all(req.as_bytes()).await.unwrap();
     let mut out = String::new();
     tls.read_to_string(&mut out).await.unwrap();
@@ -279,6 +293,174 @@ async fn enroll_then_mtls_renew_and_jobs() {
     let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
     assert!(status.contains("200"), "{status} {resp}");
     assert!(resp.contains("\"jobs\":[]"));
+
+    // --- dispatch -> jobs -> result flow (lab shim on the enroll listener) ---
+    // Rebuild the service with a dispatch token: the server above shares the
+    // same IngestServer, so set the token before spawning? The service is
+    // already running; dispatch is disabled without a token. This test covers
+    // the disabled path here; the enabled path is in dispatch_flow_enabled.
+    let (status, _) = http_post(
+        enroll_addr,
+        noauth.clone(),
+        "/dispatch",
+        "{\"agent_id\":\"AGENT1\",\"envelope\":{}}",
+    )
+    .await;
+    assert!(
+        status.contains("403"),
+        "dispatch without token must be forbidden: {status}"
+    );
+
+    t1.abort();
+    t2.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn dispatch_flow_enabled() {
+    if skip_without_openssl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ingest-dispatch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    make_ca(&dir, "ca", "test-ca");
+    make_server_cert(&dir, "ca", "server", "localhost");
+    let uri = agent_san_uri("example.com", "tenant-a", "AGENT1");
+    make_client_cert(&dir, "ca", "client", &uri);
+
+    let mut svc = IngestService::new("trust-bundle-pem");
+    svc.set_dispatch_token(Some("lab-dispatch-token".into()));
+    // Pre-enroll AGENT1 directly (cert already issued out-of-band, as in lab).
+    svc.insert_agent(pki::EnrollmentRecord {
+        agent_id: "AGENT1".into(),
+        tenant_id: "tenant-a".into(),
+        env: "prod".into(),
+        hostname: "h".into(),
+        os: "linux".into(),
+        machine_id_hash: "m".into(),
+        cert_serial: "s1".into(),
+        revoked: false,
+    });
+    let server = IngestServer::new(svc);
+
+    let enroll_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let enroll_addr = enroll_listener.local_addr().unwrap();
+    let mtls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mtls_addr = mtls_listener.local_addr().unwrap();
+    let tls_files = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("ca.pem"),
+    )
+    .unwrap();
+    let tls_files2 = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("ca.pem"),
+    )
+    .unwrap();
+    let s1 = server.clone();
+    let t1 = tokio::spawn(async move {
+        let _ = s1.serve_enroll(enroll_listener, tls_files).await;
+    });
+    let s2 = server.clone();
+    let t2 = tokio::spawn(async move {
+        let _ = s2.serve_mtls(mtls_listener, tls_files2).await;
+    });
+
+    // Client configs: no-auth for enroll/dispatch, mTLS for agent routes.
+    let mut roots = rustls::RootCertStore::empty();
+    let ca_pem = fs::read(dir.join("ca.pem")).unwrap();
+    for cert in rustls_pemfile::certs(&mut &ca_pem[..]) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let noauth = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider.clone()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth(),
+    );
+    let client_files = agent::transport::TransportFiles::load(
+        dir.join("ca.pem"),
+        dir.join("client.pem"),
+        dir.join("client.key"),
+        vec![agent::transport::spki_pin_hex_from_cert_pem(
+            &fs::read(dir.join("server.pem")).unwrap(),
+        )
+        .unwrap()],
+        "localhost",
+    )
+    .unwrap();
+    let mtls_cfg = agent::transport::build_client_config(&client_files).unwrap();
+
+    // Dispatch requires the token.
+    let envelope = serde_json::json!({
+        "envelope_version": 1,
+        "payload": "e30=",
+        "signatures": [],
+        "approvals": []
+    });
+    let dispatch_body = serde_json::json!({
+        "agent_id": "AGENT1",
+        "envelope": envelope,
+    })
+    .to_string();
+    let (status, _) = http_post_headers(
+        enroll_addr,
+        noauth.clone(),
+        "/dispatch",
+        &[("x-dispatch-token", "wrong")],
+        &dispatch_body,
+    )
+    .await;
+    assert!(status.contains("403"), "wrong token: {status}");
+
+    let (status, resp) = http_post_headers(
+        enroll_addr,
+        noauth.clone(),
+        "/dispatch",
+        &[("x-dispatch-token", "lab-dispatch-token")],
+        &dispatch_body,
+    )
+    .await;
+    assert!(status.contains("200"), "{status} {resp}");
+
+    // Agent polls and receives the envelope.
+    let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
+    assert!(status.contains("200"), "{status} {resp}");
+    assert!(resp.contains("\"jobs\":["), "{resp}");
+    assert!(resp.contains("AGENT1"), "{resp}");
+
+    // Queue drained on delivery.
+    let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
+    assert!(status.contains("200"), "{status} {resp}");
+    assert!(resp.contains("\"jobs\":[]"), "{resp}");
+
+    // Agent posts a result; accepted for the owning agent.
+    let result_body = serde_json::json!({
+        "job_id": "job-x",
+        "action": "inventory",
+        "decision": "refused",
+        "reason": "bad_signature"
+    })
+    .to_string();
+    let (status, resp) =
+        http_post(mtls_addr, mtls_cfg.clone(), "/agent/result", &result_body).await;
+    assert!(status.contains("200"), "{status} {resp}");
+
+    // Dispatch to the mTLS listener is not routed (404).
+    let (status, _) = http_post_headers(
+        mtls_addr,
+        mtls_cfg.clone(),
+        "/dispatch",
+        &[("x-dispatch-token", "lab-dispatch-token")],
+        &dispatch_body,
+    )
+    .await;
+    assert!(status.contains("404"), "{status}");
 
     t1.abort();
     t2.abort();

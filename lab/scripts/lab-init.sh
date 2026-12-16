@@ -95,4 +95,11 @@ cat > "$OUT/ingest/bootstrap-agent.json" <<EOF
 }
 EOF
 
+# Lab-only dispatch token guarding POST /dispatch on the ingest enroll
+# listener (control-plane -> agent job shim until internal mTLS dispatch
+# exists). test-runner reads this to push signed envelopes.
+DISPATCH_TOKEN=$(openssl rand -hex 32)
+echo -n "$DISPATCH_TOKEN" > "$OUT/ingest/dispatch-token"
+chmod 600 "$OUT/ingest/dispatch-token"
+
 echo "[lab-init] done."

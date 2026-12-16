@@ -12,7 +12,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--bootstrap-token <json>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
     ExitCode::from(2)
 }
 
@@ -85,6 +85,25 @@ async fn main() -> ExitCode {
         service.insert_agent(record);
         eprintln!("loaded bootstrap agent from {agent_path}");
     }
+    // Lab-only dispatch shim token. Without it POST /dispatch is disabled.
+    let dispatch_token = match (
+        arg_value(&args, "--dispatch-token"),
+        arg_value(&args, "--dispatch-token-file"),
+    ) {
+        (Some(t), _) => Some(t),
+        (None, Some(path)) => match std::fs::read_to_string(&path) {
+            Ok(contents) => Some(contents.trim().to_string()),
+            Err(e) => {
+                eprintln!("read dispatch token {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        (None, None) => None,
+    };
+    if dispatch_token.is_some() {
+        eprintln!("dispatch endpoint enabled (lab shim)");
+    }
+    service.set_dispatch_token(dispatch_token);
     let server = IngestServer::new(service);
     let enroll_listener = match tokio::net::TcpListener::bind(&enroll_addr).await {
         Ok(l) => l,

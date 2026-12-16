@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use proto::{Action, ActionParams, Approval, Envelope, JobBody, Principal, PrincipalKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, PgPoolOptions, Row};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
@@ -329,27 +330,23 @@ impl ApiStore for PgStore {
 
     async fn list_audit(&self, job_id: Option<&str>) -> Result<Vec<AuditEvent>, ApiError> {
         let rows = match job_id {
-            Some(id) => {
-                sqlx::query(
-                    "SELECT id, at, tenant_id, job_id, agent_id, action, decision,
+            Some(id) => sqlx::query(
+                "SELECT id, at, tenant_id, job_id, agent_id, action, decision,
                             reason, requested_by, on_behalf_of, approvers
                      FROM audit_events WHERE job_id = $1 ORDER BY id",
-                )
-                .bind(id)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(storage)?
-            }
-            None => {
-                sqlx::query(
-                    "SELECT id, at, tenant_id, job_id, agent_id, action, decision,
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?,
+            None => sqlx::query(
+                "SELECT id, at, tenant_id, job_id, agent_id, action, decision,
                             reason, requested_by, on_behalf_of, approvers
                      FROM audit_events ORDER BY id",
-                )
-                .fetch_all(&self.pool)
-                .await
-                .map_err(storage)?
-            }
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?,
         };
         rows.into_iter().map(row_to_audit).collect()
     }
@@ -360,7 +357,7 @@ fn row_to_job(row: sqlx::postgres::PgRow) -> Result<JobRecord, ApiError> {
     let action = Action::from_name(&action_name)
         .ok_or_else(|| ApiError::Storage(format!("unknown action in db: {action_name}")))?;
     let state_name: String = row.try_get("state").map_err(storage)?;
-    let state = JobState::from_str(&state_name)
+    let state = JobState::from_name(&state_name)
         .ok_or_else(|| ApiError::Storage(format!("unknown job state in db: {state_name}")))?;
     let params: Value = row.try_get("params").map_err(storage)?;
     let requested_by: Value = row.try_get("requested_by").map_err(storage)?;
@@ -372,7 +369,8 @@ fn row_to_job(row: sqlx::postgres::PgRow) -> Result<JobRecord, ApiError> {
         agent_id: row.try_get("agent_id").map_err(storage)?,
         env: row.try_get("env").map_err(storage)?,
         action,
-        params: from_value(params)?,
+        params: ActionParams::from_value(action, params)
+            .map_err(|e| ApiError::Storage(e.to_string()))?,
         requested_by: from_value(requested_by)?,
         on_behalf_of: row.try_get("on_behalf_of").map_err(storage)?,
         state,

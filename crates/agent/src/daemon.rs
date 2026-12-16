@@ -1,0 +1,535 @@
+//! Agent daemon: enroll-ready poll loop over mTLS (§7.2, §9.4, §11).
+//!
+//! The daemon loads its identity key, the signed trust material (root, policy,
+//! approver set), and its mTLS transport files, then long-polls
+//! `GET /agent/jobs` on the ingest plane. Every envelope still goes through the
+//! full [`Processor`] acceptance pipeline before anything executes; results
+//! (and refusals) are posted back to `POST /agent/result`.
+//!
+//! Action execution is delegated to `agent-actions`, which is shell-free and
+//! policy-gated. Mutating actions were already approval-verified by the
+//! processor; execution adds only parameter-level safety checks.
+
+use crate::transport::TransportFiles;
+use crate::{client::AgentClient, AgentConfig, AuditLog, Outcome, Processor, SeenSet};
+use agent_actions::patch::CommandRunner;
+use agent_actions::{self, patch};
+use crypto::{FileKeyStore, KeyStore};
+use proto::{ActionParams, Envelope, JobBody, JobResultReport};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use trust::{ApproverSet, PolicyBundle, SignedMetadata, Trust};
+
+/// Static configuration for one daemon instance (all paths are files).
+#[derive(Clone, Debug)]
+pub struct DaemonConfig {
+    /// Hybrid identity key file (0600). Created on first boot if absent.
+    pub key_path: PathBuf,
+    /// Signed root metadata (`root.json`).
+    pub trust_path: PathBuf,
+    /// Signed policy bundle (`policy.signed.json`).
+    pub policy_path: PathBuf,
+    /// Signed approver set (`approvers.signed.json`).
+    pub approvers_path: PathBuf,
+    /// Environment override; defaults to the policy bundle's `env`.
+    pub env: Option<String>,
+    /// Directory for `seen.json`, `audit.log`, and patch `snapshots/`.
+    pub state_dir: PathBuf,
+    /// Ingest mTLS address, e.g. `ingest:9444`.
+    pub ingest_addr: String,
+    /// TLS server name to verify (SAN DNS name).
+    pub server_name: String,
+    /// Private CA bundle PEM (roots the ingest server cert).
+    pub trust_bundle_path: PathBuf,
+    /// Agent mTLS client certificate chain PEM.
+    pub client_cert_path: PathBuf,
+    /// Agent mTLS client private key PEM.
+    pub client_key_path: PathBuf,
+    /// SPKI pins (hex SHA-256) for the ingest server chain.
+    pub tls_spki_pins: Vec<String>,
+    /// Seconds between polls when the queue is empty.
+    pub poll_interval: Duration,
+}
+
+/// Material shared between the acceptance processor and the executor.
+pub struct DaemonMaterial {
+    pub processor: Processor,
+    /// A second `Trust` view for actions that verify signed artifacts
+    /// (`deploy_upatch`). Built from the same root; rotation updates both on
+    /// the next restart (live rotation is a later phase).
+    pub trust: Trust,
+    pub policy: PolicyBundle,
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
+    let raw = std::fs::read(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("read {}: {e}", path.display())))?;
+    serde_json::from_slice(&raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Load identity + signed trust material and build the processor (§8, §9.4).
+/// Fails closed: any missing or unverifiable input is an error, never a
+/// default.
+pub fn load_material(cfg: &DaemonConfig) -> std::io::Result<DaemonMaterial> {
+    let identity = FileKeyStore::new(&cfg.key_path)
+        .load_or_create()
+        .map_err(|e| std::io::Error::other(format!("identity: {e}")))?;
+    let agent_id = crate::agent_id(&identity.public_key());
+
+    let root_signed: SignedMetadata = read_json(&cfg.trust_path)?;
+    let now = now();
+    let trust = Trust::new(&root_signed, now)
+        .map_err(|e| std::io::Error::other(format!("trust bootstrap: {e}")))?;
+    let trust_exec = Trust::new(&root_signed, now)
+        .map_err(|e| std::io::Error::other(format!("trust bootstrap: {e}")))?;
+
+    let policy_signed: SignedMetadata = read_json(&cfg.policy_path)?;
+    let policy = trust
+        .policy_bundle(&policy_signed)
+        .map_err(|e| std::io::Error::other(format!("policy verify: {e}")))?;
+    let approvers_signed: SignedMetadata = read_json(&cfg.approvers_path)?;
+    let approver_set: ApproverSet = trust
+        .approver_set(&approvers_signed)
+        .map_err(|e| std::io::Error::other(format!("approver set verify: {e}")))?;
+
+    let env = cfg.env.clone().unwrap_or_else(|| policy.env.clone());
+    let config = AgentConfig {
+        agent_id,
+        tenant_id: policy.tenant_id.clone(),
+        env,
+    };
+    let state = cfg.state_dir.clone();
+    std::fs::create_dir_all(&state)?;
+    let seen = SeenSet::open(state.join("seen.json"))?;
+    let audit = AuditLog::open(state.join("audit.log"), config.agent_id.clone(), identity)?;
+    let processor = Processor::new(config, trust, policy.clone(), approver_set, seen, audit);
+    Ok(DaemonMaterial {
+        processor,
+        trust: trust_exec,
+        policy,
+    })
+}
+
+/// Execute an accepted job's typed params through `agent-actions`.
+///
+/// Returns the JSON result to report. Any error becomes a `failed` result
+/// with the error string as the reason — never a panic, never a shell.
+pub fn execute_action(
+    body: &JobBody,
+    policy: &PolicyBundle,
+    trust: Option<&Trust>,
+    snapshot_dir: &Path,
+    now: i64,
+) -> Result<serde_json::Value, String> {
+    let params = &body.params;
+    let result: serde_json::Value = match params {
+        ActionParams::DiagnoseHost(p) => {
+            serde_json::to_value(agent_actions::diagnose::collect(p.symptom.as_deref()))
+                .map_err(|e| e.to_string())?
+        }
+        ActionParams::FetchFile(p) => {
+            let f = agent_actions::fetch::fetch_file(policy, &p.path).map_err(err_str)?;
+            serde_json::json!({
+                "path": f.path,
+                "size": f.contents.len(),
+                "sha256": hex::encode(f.sha256),
+                "content_b64": proto::b64_encode(&f.contents),
+            })
+        }
+        ActionParams::Inventory(_) => {
+            serde_json::to_value(agent_actions::inventory::collect()).map_err(|e| e.to_string())?
+        }
+        ActionParams::VulnAssess(_) => {
+            // Matching is server-side (§12.3); the agent returns inventory.
+            serde_json::to_value(agent_actions::inventory::collect()).map_err(|e| e.to_string())?
+        }
+        ActionParams::PatchHost(p) => {
+            if !policy.allowed_patch_scopes.contains(&p.scope) {
+                return Err("policy_denied: patch scope not allowed".into());
+            }
+            if let Some(window) = p.window {
+                if now > window {
+                    return Err("param_invalid: outside maintenance window".into());
+                }
+            }
+            let manager =
+                patch::PackageManager::detect().ok_or_else(|| "no_package_manager".to_string())?;
+            let report = patch::apply_with_rollback(
+                &patch::SystemRunner,
+                policy,
+                manager,
+                p.scope,
+                snapshot_dir,
+                &[],
+            )
+            .map_err(err_str)?;
+            serde_json::to_value(report).map_err(|e| e.to_string())?
+        }
+        ActionParams::ApplyPatch(p) => {
+            if !agent_actions::safe_argument(&p.cve_id) {
+                return Err(format!("param_invalid: cve_id {:?}", p.cve_id));
+            }
+            if !policy.allowed_packages.is_empty() {
+                for pkg in &p.packages {
+                    if !policy.allowed_packages.iter().any(|a| a == pkg) {
+                        return Err(format!("policy_denied: package {pkg}"));
+                    }
+                }
+            }
+            let manager =
+                patch::PackageManager::detect().ok_or_else(|| "no_package_manager".to_string())?;
+            let report = patch::apply_packages_with_rollback(
+                &patch::SystemRunner,
+                policy,
+                manager,
+                &p.packages,
+                snapshot_dir,
+                &[],
+            )
+            .map_err(err_str)?;
+            serde_json::to_value(report).map_err(|e| e.to_string())?
+        }
+        ActionParams::RollbackPatch(p) => {
+            let snapshot = patch::load_snapshot(snapshot_dir, &p.snapshot_id).map_err(err_str)?;
+            let mut commands = Vec::new();
+            for cmd in patch::plan_rollback(&snapshot) {
+                patch::SystemRunner
+                    .run(&cmd.program, &cmd.args)
+                    .map_err(err_str)?;
+                commands.push(cmd);
+            }
+            serde_json::json!({
+                "snapshot_id": snapshot.snapshot_id,
+                "rolled_back": true,
+                "commands": commands,
+            })
+        }
+        ActionParams::RestartService(p) => {
+            let r = agent_actions::service::restart_service(policy, &p.name).map_err(err_str)?;
+            serde_json::to_value(r).map_err(|e| e.to_string())?
+        }
+        ActionParams::DeployUpatch(p) => {
+            let trust = trust.ok_or_else(|| "trust_unavailable".to_string())?;
+            let (_manifest, report) =
+                agent_actions::upatch::deploy_upatch(trust, policy, p).map_err(err_str)?;
+            serde_json::to_value(report).map_err(|e| e.to_string())?
+        }
+    };
+    Ok(result)
+}
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// The running daemon: processor + mTLS client + executor context.
+pub struct Daemon {
+    material: DaemonMaterial,
+    client: AgentClient,
+    snapshot_dir: PathBuf,
+}
+
+impl Daemon {
+    pub fn new(cfg: &DaemonConfig) -> std::io::Result<Self> {
+        let material = load_material(cfg)?;
+        let files = TransportFiles::load(
+            &cfg.trust_bundle_path,
+            &cfg.client_cert_path,
+            &cfg.client_key_path,
+            cfg.tls_spki_pins.clone(),
+            &cfg.server_name,
+        )
+        .map_err(|e| std::io::Error::other(format!("transport files: {e}")))?;
+        let client = AgentClient::new(&files, &cfg.ingest_addr)
+            .map_err(|e| std::io::Error::other(format!("transport config: {e}")))?;
+        let snapshot_dir = cfg.state_dir.join("snapshots");
+        std::fs::create_dir_all(&snapshot_dir)?;
+        Ok(Self {
+            material,
+            client,
+            snapshot_dir,
+        })
+    }
+
+    /// One poll cycle: fetch pending envelopes, process, execute, report.
+    /// Returns the number of jobs handled.
+    pub async fn poll_once(&mut self) -> std::io::Result<usize> {
+        let own_agent = self.material.processor.config().agent_id.clone();
+        let own_tenant = self.material.processor.config().tenant_id.clone();
+        let jobs: proto::AgentJobs = self.client.get_json("/agent/jobs").await?;
+        if jobs.agent_id != own_agent || jobs.tenant_id != own_tenant {
+            return Err(std::io::Error::other(
+                "ingest returned jobs for a different agent/tenant",
+            ));
+        }
+        let mut handled = 0usize;
+        for envelope in jobs.jobs {
+            handled += 1;
+            self.handle_envelope(envelope).await?;
+        }
+        Ok(handled)
+    }
+
+    async fn handle_envelope(&mut self, envelope: Envelope) -> std::io::Result<()> {
+        let now = now();
+        // Recover job identity for reporting even when the envelope is refused
+        // before a JobBody parses.
+        let pre_job_id = envelope
+            .job_body()
+            .map(|b| (b.job_id.clone(), b.action))
+            .ok();
+        let outcome = self.material.processor.process(&envelope, now)?;
+        let report = match outcome {
+            Outcome::Accepted(job) => {
+                let (decision, reason, result, digest) = match execute_action(
+                    &job.body,
+                    &self.material.policy,
+                    Some(&self.material.trust),
+                    &self.snapshot_dir,
+                    now,
+                ) {
+                    Ok(value) => {
+                        let digest = Some(sha256_hex(&canonical_json(&value)));
+                        self.material.processor.record_result(
+                            now,
+                            &job,
+                            "succeeded",
+                            digest.clone(),
+                        )?;
+                        ("succeeded".to_string(), None, Some(value), digest)
+                    }
+                    Err(e) => {
+                        self.material
+                            .processor
+                            .record_result(now, &job, "failed", None)?;
+                        ("failed".to_string(), Some(e), None, None)
+                    }
+                };
+                JobResultReport {
+                    job_id: job.body.job_id.clone(),
+                    action: job.body.action,
+                    decision,
+                    reason,
+                    result_digest: digest,
+                    result,
+                }
+            }
+            Outcome::Refused(refusal) => {
+                let (job_id, action) =
+                    pre_job_id.unwrap_or_else(|| ("unknown".to_string(), proto::Action::Inventory));
+                JobResultReport {
+                    job_id,
+                    action,
+                    decision: "refused".to_string(),
+                    reason: Some(refusal.as_str().to_string()),
+                    result_digest: None,
+                    result: None,
+                }
+            }
+        };
+        self.client
+            .post_json::<_, serde_json::Value>("/agent/result", &report)
+            .await?;
+        Ok(())
+    }
+}
+
+/// Run the poll loop until interrupted. Logs one line per cycle to stderr.
+pub async fn run(cfg: DaemonConfig) -> std::io::Result<()> {
+    let mut daemon = Daemon::new(&cfg)?;
+    let agent_id = daemon.material.processor.config().agent_id.clone();
+    eprintln!(
+        "[agent] {agent_id} polling {} every {:?}",
+        cfg.ingest_addr, cfg.poll_interval
+    );
+    loop {
+        match daemon.poll_once().await {
+            Ok(n) => {
+                if n > 0 {
+                    eprintln!("[agent] handled {n} job(s)");
+                }
+            }
+            Err(e) => {
+                eprintln!("[agent] poll error: {e}");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        }
+        tokio::time::sleep(cfg.poll_interval).await;
+    }
+}
+
+fn canonical_json(value: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_default()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    hex::encode(h.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::{
+        Action, ApplyPatchParams, FetchFileParams, RestartServiceParams, RollbackPatchParams,
+    };
+    use trust::PolicyBundle;
+
+    fn policy() -> PolicyBundle {
+        PolicyBundle {
+            version: 1,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![
+                Action::FetchFile,
+                Action::RestartService,
+                Action::Inventory,
+                Action::VulnAssess,
+            ],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![],
+            allowed_packages: vec![],
+        }
+    }
+
+    fn body(action: Action, params: ActionParams) -> JobBody {
+        JobBody {
+            job_id: "j".into(),
+            nonce: "n".into(),
+            tenant_id: "t".into(),
+            agent_id: "a".into(),
+            action,
+            params,
+            issued_at: 1,
+            expires_at: 2,
+            requested_by: proto::Principal {
+                kind: proto::PrincipalKind::System,
+                id: "s".into(),
+            },
+            on_behalf_of: None,
+            policy_version: 1,
+            trust_version: 1,
+        }
+    }
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("daemon-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fetch_file_reads_allowlisted_file() {
+        let dir = tmpdir("fetch");
+        let file = std::fs::canonicalize(&dir).unwrap().join("ok.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let file_s = file.to_string_lossy().to_string();
+
+        let mut pol = policy();
+        pol.allowed_files = vec![file_s.clone()];
+        let b = body(
+            Action::FetchFile,
+            ActionParams::FetchFile(FetchFileParams { path: file_s }),
+        );
+        let out = execute_action(&b, &pol, None, &dir, 1).unwrap();
+        assert_eq!(out["size"], 5);
+        assert_eq!(out["content_b64"], proto::b64_encode(b"hello"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_file_denied_outside_allowlist() {
+        let dir = tmpdir("fetch-deny");
+        let b = body(
+            Action::FetchFile,
+            ActionParams::FetchFile(FetchFileParams {
+                path: "/etc/shadow".into(),
+            }),
+        );
+        let err = execute_action(&b, &policy(), None, &dir, 1).unwrap_err();
+        assert!(
+            err.contains("not allowed") || err.contains("denied"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_service_denied_by_policy_never_runs_systemctl() {
+        let dir = tmpdir("svc-deny");
+        let b = body(
+            Action::RestartService,
+            ActionParams::RestartService(RestartServiceParams {
+                name: "nginx".into(),
+            }),
+        );
+        let err = execute_action(&b, &policy(), None, &dir, 1).unwrap_err();
+        assert!(err.contains("nginx"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_patch_rejects_unsafe_cve_id() {
+        let dir = tmpdir("apply-bad");
+        let b = body(
+            Action::ApplyPatch,
+            ActionParams::ApplyPatch(ApplyPatchParams {
+                cve_id: "CVE-1; rm -rf /".into(),
+                packages: vec!["openssl".into()],
+            }),
+        );
+        let err = execute_action(&b, &policy(), None, &dir, 1).unwrap_err();
+        assert!(err.contains("param_invalid"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_patch_rejects_path_traversal() {
+        let dir = tmpdir("rollback-traversal");
+        for bad in ["../escape", "a/b", "with.dots"] {
+            let b = body(
+                Action::RollbackPatch,
+                ActionParams::RollbackPatch(RollbackPatchParams {
+                    snapshot_id: bad.into(),
+                }),
+            );
+            let err = execute_action(&b, &policy(), None, &dir, 1).unwrap_err();
+            assert!(
+                err.contains("Unsafe") || err.contains("unsafe"),
+                "{bad}: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inventory_and_vuln_assess_return_collected_data() {
+        let dir = tmpdir("inv");
+        for params in [
+            ActionParams::Inventory(proto::InventoryParams {}),
+            ActionParams::VulnAssess(proto::VulnAssessParams {}),
+        ] {
+            let action = params.action();
+            let b = body(action, params);
+            let out = execute_action(&b, &policy(), None, &dir, 1).unwrap();
+            assert!(
+                out.get("os").is_some() || out.get("packages").is_some(),
+                "{out}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -9,8 +9,15 @@
 //!                --policy <policy.signed.json> --approvers <approvers.signed.json> \
 //!                --env <env> --envelope <envelope.json> \
 //!                [--seen <seen.json>] [--audit <audit.log>] [--now <unix>]
+//!   agent run    --key <identity.json> --trust <root.json> \
+//!                --policy <policy.signed.json> --approvers <approvers.signed.json> \
+//!                --state-dir <dir> --ingest-addr <host:port> --server-name <dns> \
+//!                --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> \
+//!                [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]
 //!
 //! `verify` runs the full §9.4 acceptance pipeline and writes an audit entry.
+//! `run` is the daemon: it polls `GET /agent/jobs` over mTLS, runs the same
+//! pipeline per envelope, executes accepted actions, and posts results.
 
 use agent::{AgentConfig, AuditLog, Outcome, Processor, SeenSet};
 use crypto::{FileKeyStore, KeyStore};
@@ -29,6 +36,7 @@ fn usage() -> ExitCode {
     eprintln!("usage:");
     eprintln!("  agent id     --key <identity.json>");
     eprintln!("  agent verify --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --env <env> --envelope <envelope.json> [--seen <file>] [--audit <file>] [--now <unix>]");
+    eprintln!("  agent run    --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --state-dir <dir> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]");
     ExitCode::from(2)
 }
 
@@ -42,6 +50,9 @@ fn main() -> ExitCode {
     let Some(cmd) = args.get(1).cloned() else {
         return usage();
     };
+    if cmd == "run" {
+        return run_daemon(&args);
+    }
     let Some(key_path) = arg_value(&args, "--key") else {
         return usage();
     };
@@ -65,6 +76,101 @@ fn main() -> ExitCode {
         "verify" => verify(&args, identity),
         _ => usage(),
     }
+}
+
+fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == flag)
+        .filter_map(|(i, _)| args.get(i + 1).cloned())
+        .collect()
+}
+
+fn run_daemon(args: &[String]) -> ExitCode {
+    let need = |flag: &str| -> Result<String, ExitCode> {
+        arg_value(args, flag).ok_or_else(|| {
+            eprintln!("missing {flag}");
+            usage()
+        })
+    };
+    let (
+        Ok(key_path),
+        Ok(trust),
+        Ok(policy),
+        Ok(approvers),
+        Ok(state_dir),
+        Ok(ingest_addr),
+        Ok(server_name),
+        Ok(ca),
+        Ok(tls_cert),
+        Ok(tls_key),
+    ) = (
+        need("--key"),
+        need("--trust"),
+        need("--policy"),
+        need("--approvers"),
+        need("--state-dir"),
+        need("--ingest-addr"),
+        need("--server-name"),
+        need("--ca"),
+        need("--tls-cert"),
+        need("--tls-key"),
+    )
+    else {
+        return ExitCode::from(2);
+    };
+
+    let mut pins = all_arg_values(args, "--pin");
+    if let Some(pin_file) = arg_value(args, "--pin-file") {
+        match std::fs::read_to_string(&pin_file) {
+            Ok(contents) => pins.push(contents.trim().to_string()),
+            Err(e) => {
+                eprintln!("read pin file {pin_file}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if pins.is_empty() {
+        eprintln!("missing --pin or --pin-file (SPKI pins are mandatory, fail closed)");
+        return ExitCode::from(2);
+    }
+
+    let cfg = agent::daemon::DaemonConfig {
+        key_path: key_path.into(),
+        trust_path: trust.into(),
+        policy_path: policy.into(),
+        approvers_path: approvers.into(),
+        env: arg_value(args, "--env"),
+        state_dir: state_dir.into(),
+        ingest_addr,
+        server_name,
+        trust_bundle_path: ca.into(),
+        client_cert_path: tls_cert.into(),
+        client_key_path: tls_key.into(),
+        tls_spki_pins: pins,
+        poll_interval: std::time::Duration::from_secs(
+            arg_value(args, "--poll-secs")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(5),
+        ),
+    };
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("tokio runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    rt.block_on(agent::daemon::run(cfg))
+        .map(|_| ExitCode::SUCCESS)
+        .unwrap_or_else(|e| {
+            eprintln!("daemon: {e}");
+            ExitCode::FAILURE
+        })
 }
 
 fn verify(args: &[String], identity: crypto::HybridSecretKey) -> ExitCode {

@@ -1,4 +1,4 @@
-use api::{ApiService, ApiState, Permission};
+use api::{ApiService, ApiState, ApiStore, MemoryStore, Permission, PgStore};
 use axum::Router;
 use proto::{Action, Principal, PrincipalKind};
 use reqwest::Client;
@@ -27,7 +27,22 @@ async fn main() -> ExitCode {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
 
-    let mut service = ApiService::new(console_base_url, policy_version, trust_version);
+    let store: Arc<dyn ApiStore> = match arg("DATABASE_URL") {
+        Some(url) => match PgStore::connect(&url).await {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                eprintln!("database connect: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => Arc::new(MemoryStore::default()),
+    };
+    let mut service =
+        ApiService::with_store(store, console_base_url, policy_version, trust_version);
+    if let Err(e) = service.load_grants().await {
+        eprintln!("load grants: {e}");
+        return ExitCode::FAILURE;
+    }
 
     if lab_auth {
         let ai = Principal {
@@ -51,12 +66,15 @@ async fn main() -> ExitCode {
         ] {
             service
                 .grant(ai.clone(), Permission::Propose(action))
+                .await
                 .unwrap();
             service
                 .grant(alice.clone(), Permission::Propose(action))
+                .await
                 .unwrap();
             service
                 .grant(alice.clone(), Permission::approve_all_envs(action))
+                .await
                 .unwrap();
         }
     }

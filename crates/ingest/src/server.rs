@@ -1,6 +1,7 @@
 use crate::tls::{build_enroll_server_config, build_mtls_server_config, ServerTlsFiles};
 use crate::{IngestError, IngestService, RenewRequest};
 use pki::EnrollmentRequest;
+use proto::{DispatchRequest, JobResultReport};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -31,7 +32,9 @@ impl IngestServer {
             let svc = self.service.clone();
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(stream).await {
-                    let _ = handle_conn(&mut tls, &svc, None).await;
+                    // The enroll listener also serves the lab-only, token-
+                    // guarded `POST /dispatch` control-plane shim.
+                    let _ = handle_conn(&mut tls, &svc, None, true).await;
                     let _ = tls.shutdown().await;
                 }
             });
@@ -51,7 +54,7 @@ impl IngestServer {
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(stream).await {
                     let san = peer_spiffe_uri(&tls);
-                    let _ = handle_conn(&mut tls, &svc, san.as_deref()).await;
+                    let _ = handle_conn(&mut tls, &svc, san.as_deref(), false).await;
                     let _ = tls.shutdown().await;
                 }
             });
@@ -74,6 +77,7 @@ async fn handle_conn<S>(
     stream: &mut tokio_rustls::server::TlsStream<S>,
     svc: &Arc<Mutex<IngestService>>,
     peer_san: Option<&str>,
+    allow_dispatch: bool,
 ) -> std::io::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -96,6 +100,11 @@ where
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
+    let headers: Vec<(String, String)> = lines
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
     let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
 
     let (status, json) = match (method, path) {
@@ -105,6 +114,46 @@ where
                 let mut svc = svc.lock().await;
                 match svc.enroll(&r, now) {
                     Ok(resp) => ("200 OK", serde_json::to_string(&resp).unwrap()),
+                    Err(e) => err_response(e),
+                }
+            }
+            Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
+        },
+        ("POST", "/dispatch") if allow_dispatch => {
+            // Lab-only control-plane shim: requires the shared dispatch token.
+            // Disabled entirely when no token is configured.
+            let expected = svc.lock().await.dispatch_token().map(str::to_string);
+            let presented = headers
+                .iter()
+                .find(|(k, _)| k == "x-dispatch-token")
+                .map(|(_, v)| v.clone());
+            let authorized = match (&expected, &presented) {
+                (Some(exp), Some(pres)) => pki::constant_time_eq(exp.as_bytes(), pres.as_bytes()),
+                _ => false,
+            };
+            if !authorized {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                match serde_json::from_str::<DispatchRequest>(body) {
+                    Ok(r) => {
+                        let mut svc = svc.lock().await;
+                        match svc.enqueue_job(&r.agent_id, r.envelope) {
+                            Ok(()) => ("200 OK", "{\"ok\":true}".into()),
+                            Err(e) => err_response(e),
+                        }
+                    }
+                    Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
+                }
+            }
+        }
+        ("POST", "/agent/result") => match serde_json::from_str::<JobResultReport>(body) {
+            Ok(r) => {
+                let mut svc = svc.lock().await;
+                match svc.authenticate_client(peer_san) {
+                    Ok(id) => match svc.record_result(&id.agent_id, r) {
+                        Ok(()) => ("200 OK", "{\"ok\":true}".into()),
+                        Err(e) => err_response(e),
+                    },
                     Err(e) => err_response(e),
                 }
             }
@@ -121,15 +170,17 @@ where
             Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
         },
         ("GET", "/agent/jobs") => {
-            let svc = svc.lock().await;
+            let mut svc = svc.lock().await;
             match svc.authenticate_client(peer_san) {
-                Ok(id) => (
-                    "200 OK",
-                    format!(
-                        "{{\"agent_id\":\"{}\",\"tenant_id\":\"{}\",\"jobs\":[]}}",
-                        id.agent_id, id.tenant_id
-                    ),
-                ),
+                Ok(id) => {
+                    let resp = svc.jobs_response(&id);
+                    (
+                        "200 OK",
+                        serde_json::to_string(&resp).unwrap_or_else(|_| {
+                            "{\"agent_id\":\"\",\"tenant_id\":\"\",\"jobs\":[]}".into()
+                        }),
+                    )
+                }
                 Err(e) => err_response(e),
             }
         }

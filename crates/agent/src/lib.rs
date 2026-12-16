@@ -8,6 +8,7 @@
 pub mod acceptance;
 pub mod audit;
 pub mod client;
+pub mod daemon;
 pub mod identity;
 pub mod seen;
 pub mod transport;

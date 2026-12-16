@@ -72,7 +72,8 @@ services:
        "--client-ca", "/lab/pki/ca.pem",
        "--trust-bundle", "/lab/trust/root.json",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
-       "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json"]
+       "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
+       "--dispatch-token-file", "/lab/ingest/dispatch-token"]
     volumes:
       - labstate:/lab:ro
     networks: [agents]
@@ -97,8 +98,35 @@ services:
       RUST_LOG: info
     volumes:
       - labstate:/lab:ro
+      - agentstate:/var/lib/safe-endpoint
     networks: [agents]
-    command: ["sleep", "infinity"]
+    command:
+      - /usr/local/bin/agent
+      - run
+      - --key
+      - /lab/agent/identity.json
+      - --trust
+      - /lab/trust/root.json
+      - --policy
+      - /lab/trust/policy.signed.json
+      - --approvers
+      - /lab/trust/approvers.signed.json
+      - --state-dir
+      - /var/lib/safe-endpoint
+      - --ingest-addr
+      - ingest:9444
+      - --server-name
+      - ingest
+      - --ca
+      - /lab/pki/ca.pem
+      - --tls-cert
+      - /lab/agent/client.pem
+      - --tls-key
+      - /lab/agent/client.key
+      - --pin-file
+      - /lab/pki/server-pin.hex
+      - --poll-secs
+      - "2"
 
   agent-ubuntu-prod:
     image: safe-endpoint-lab:local
@@ -197,6 +225,7 @@ services:
 
 volumes:
   labstate:
+  agentstate:
 
 networks:
   mgmt:

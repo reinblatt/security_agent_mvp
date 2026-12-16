@@ -380,11 +380,13 @@ mod tests {
         let spki = spki_der(cert.as_ref()).unwrap();
         let hash = hex::encode(crypto_sha256(&spki));
 
+        // `sh` mangles Windows backslash paths; forward slashes work for the
+        // openssl binaries on both native Windows and POSIX.
+        let cert_arg = ca_cert.to_string_lossy().replace('\\', "/");
         let out = Command::new("sh")
             .arg("-c")
             .arg(format!(
-                "openssl x509 -in {} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | xxd -p -c 256",
-                ca_cert.display()
+                "openssl x509 -in '{cert_arg}' -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | xxd -p -c 256",
             ))
             .output()
             .unwrap();

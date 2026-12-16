@@ -186,10 +186,7 @@ impl ApiService {
         self.store.get_job(id).await
     }
 
-    pub async fn list_audit(
-        &self,
-        job_id: Option<&str>,
-    ) -> Result<Vec<AuditEvent>, ApiError> {
+    pub async fn list_audit(&self, job_id: Option<&str>) -> Result<Vec<AuditEvent>, ApiError> {
         self.store.list_audit(job_id).await
     }
 
@@ -465,13 +462,7 @@ impl ApiService {
         approvers: Vec<String>,
     ) -> Result<(), ApiError> {
         self.store
-            .insert_audit(&AuditEvent::new(
-                at,
-                record,
-                decision,
-                reason,
-                approvers,
-            ))
+            .insert_audit(&AuditEvent::new(at, record, decision, reason, approvers))
             .await
     }
 }

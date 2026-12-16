@@ -43,7 +43,7 @@ impl JobState {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_name(s: &str) -> Option<Self> {
         match s {
             "proposed" => Some(JobState::Proposed),
             "awaiting_approval" => Some(JobState::AwaitingApproval),
