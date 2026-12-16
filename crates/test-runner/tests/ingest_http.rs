@@ -10,6 +10,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsConnector;
 
+fn skip_without_openssl() -> bool {
+    if !test_runner::openssl_available() {
+        eprintln!("skipping: openssl/sh not available");
+        return true;
+    }
+    false
+}
+
 fn run(cmd: &str, args: &[&str]) {
     let status = Command::new(cmd).args(args).status().unwrap();
     assert!(status.success(), "{cmd} {args:?}");
@@ -179,6 +187,9 @@ async fn http_get(
 
 #[tokio::test]
 async fn enroll_then_mtls_renew_and_jobs() {
+    if skip_without_openssl() {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("ingest-http-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

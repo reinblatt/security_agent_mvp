@@ -331,6 +331,24 @@ mod tests {
 
     #[test]
     fn spki_extractor_matches_openssl() {
+        // This test validates the SPKI extractor against openssl. Skip when
+        // openssl/sh are unavailable (e.g. native Windows CI) rather than fail.
+        let openssl_ok = Command::new("openssl")
+            .arg("version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let sh_ok = Command::new("sh")
+            .arg("-c")
+            .arg("true")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !openssl_ok || !sh_ok {
+            eprintln!("skipping spki_extractor_matches_openssl: openssl/sh not available");
+            return;
+        }
+
         let dir = tmp("spki");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

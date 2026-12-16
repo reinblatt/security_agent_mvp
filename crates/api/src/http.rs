@@ -1,0 +1,432 @@
+//! Axum HTTP surface for the control plane (§12).
+//!
+//! This module wires the I/O-free domain logic in [`crate::service`] and the
+//! typed tool registry in [`crate::mcp`] to the network. It deliberately keeps
+//! identity extraction in one place so production can swap the lab header for
+//! SSO/API-key verification without touching the job/approval state machine.
+//!
+//! **Lab-only identity header:** `x-safe-principal` carries a JSON
+//! [`proto::Principal`]. It is accepted only when `ApiState.lab_auth` is true;
+//! release deployments must set it to false and terminate authenticated
+//! sessions/API keys in front of this router.
+
+use crate::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use thiserror::Error;
+
+#[derive(Clone)]
+pub struct ApiState {
+    pub service: ApiService,
+    /// Base URL of the separate signer service (`http://signer:8081` in lab).
+    /// Production must use internal mTLS; this HTTP client is injected so the
+    /// transport can be configured by the caller.
+    pub signer: Arc<Client>,
+    pub signer_url: String,
+    /// Enable the lab-only principal header. Never enable in production.
+    pub lab_auth: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCall {
+    pub tenant_id: String,
+    pub agent_id: String,
+    pub env: String,
+    pub params: serde_json::Value,
+    pub requested_by: Principal,
+    #[serde(default)]
+    pub on_behalf_of: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalChallenge {
+    pub job_id: String,
+    /// hex-encoded SHA-256 challenge passed to `navigator.credentials.get()`.
+    pub challenge: String,
+    /// The exact canonical JobBody bytes the passkey will authorize.
+    pub job_body: JobBody,
+    pub rp_id: Option<String>,
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveRequest {
+    pub env: String,
+    pub assertions: Vec<Approval>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorResponse {
+    pub error: String,
+}
+
+#[derive(Debug, Error)]
+pub enum HttpError {
+    #[error("unauthorized")]
+    Unauthorized,
+    #[error("api: {0}")]
+    Api(#[from] ApiError),
+    #[error("signer: {0}")]
+    Signer(String),
+    #[error("now_unavailable")]
+    NowUnavailable,
+}
+
+impl axum::response::IntoResponse for HttpError {
+    fn into_response(self) -> axum::response::Response {
+        let status = match self {
+            HttpError::Unauthorized => StatusCode::UNAUTHORIZED,
+            HttpError::Api(ApiError::NotFound) => StatusCode::NOT_FOUND,
+            HttpError::Api(ApiError::UnknownTool(_) | ApiError::InvalidParams(_)) => {
+                StatusCode::BAD_REQUEST
+            }
+            HttpError::Api(ApiError::Rbac(_)) => StatusCode::FORBIDDEN,
+            HttpError::Api(_) => StatusCode::BAD_REQUEST,
+            HttpError::Signer(_) | HttpError::NowUnavailable => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        (
+            status,
+            Json(ErrorResponse {
+                error: self.to_string(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+pub fn router(state: ApiState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/mcp/tools", get(tools))
+        .route("/mcp/tools/{name}", post(propose_tool))
+        .route("/mcp/jobs/{id}", get(get_job))
+        .route("/jobs/{id}", get(console_job))
+        .route("/jobs/{id}/challenge", get(approval_challenge))
+        .route("/jobs/{id}/approve", post(approve_job))
+        .with_state(state)
+}
+
+fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
+    if !state.lab_auth {
+        return Err(HttpError::Unauthorized);
+    }
+    let raw = headers
+        .get("x-safe-principal")
+        .ok_or(HttpError::Unauthorized)?
+        .to_str()
+        .map_err(|_| HttpError::Unauthorized)?;
+    serde_json::from_str(raw).map_err(|_| HttpError::Unauthorized)
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn tools() -> Json<Vec<crate::ToolSpec>> {
+    Json(crate::mcp::tools())
+}
+
+async fn propose_tool(
+    State(state): State<ApiState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(call): Json<ToolCall>,
+) -> Result<Json<ProposeResponse>, HttpError> {
+    // Identity comes from the authenticated context, never from the JSON body.
+    let requested_by = principal(&headers, &state)?;
+    let resp = state.service.propose(
+        &name,
+        ProposeRequest {
+            tenant_id: call.tenant_id,
+            agent_id: call.agent_id,
+            env: call.env,
+            params: call.params,
+            requested_by,
+            on_behalf_of: call.on_behalf_of,
+        },
+        now(),
+    )?;
+    Ok(Json(resp))
+}
+
+async fn get_job(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<JobRecord>, HttpError> {
+    state
+        .service
+        .get_job(&id)
+        .map(Json)
+        .ok_or(HttpError::Api(ApiError::NotFound))
+}
+
+/// Decoded job view for the approval console. Shows the exact JobBody bytes
+/// the approver's authenticator will sign (§12.5).
+async fn console_job(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let rec = state
+        .service
+        .get_job(&id)
+        .ok_or(HttpError::Api(ApiError::NotFound))?;
+    let mut view = serde_json::json!({
+        "job_id": rec.id,
+        "tenant_id": rec.tenant_id,
+        "agent_id": rec.agent_id,
+        "action": rec.action.as_str(),
+        "params": rec.params,
+        "requested_by": rec.requested_by,
+        "on_behalf_of": rec.on_behalf_of,
+        "state": rec.state.as_str(),
+        "approvals": rec.approvals,
+    });
+    if let Some(envelope) = rec.envelope {
+        let payload = envelope.payload_bytes().map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+        let body: JobBody = serde_json::from_slice(&payload)
+            .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+        view["job_body"] = serde_json::to_value(body)
+            .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+        view["approval_challenge"] =
+            serde_json::Value::String(hex::encode(proto::approval_challenge(&payload)));
+    }
+    Ok(Json(view))
+}
+
+/// Produce the challenge for an approver. The console must display `job_body`
+/// and call `navigator.credentials.get()` with `challenge` (§12.5).
+async fn approval_challenge(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Json<ApprovalChallenge>, HttpError> {
+    let now = params
+        .get("now")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or_else(now);
+    let (body, challenge) = state.service.prepare_approval(&id, now)?;
+    let (rp_id, origin) = match state.service.webauthn_config() {
+        Some(cfg) => (Some(cfg.0), Some(cfg.1)),
+        None => (None, None),
+    };
+    Ok(Json(ApprovalChallenge {
+        job_id: id,
+        challenge,
+        job_body: body,
+        rp_id,
+        origin,
+    }))
+}
+
+async fn approve_job(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<ApproveRequest>,
+) -> Result<Json<JobRecord>, HttpError> {
+    let (body, approvals) = state
+        .service
+        .approve_with_assertions(&id, &req.env, now(), &req.assertions)?;
+    let envelope = sign_via_signer(&state, &body, &approvals).await?;
+    let rec = state
+        .service
+        .mark_approved_with_approvals(&id, envelope, approvals, now())?;
+    Ok(Json(rec))
+}
+
+/// Ask the separate signer process to sign the exact canonical payload bytes.
+/// The signer never decides approvals; the agent verifies the human assertions
+/// again regardless of this service's decision.
+async fn sign_via_signer(
+    state: &ApiState,
+    body: &JobBody,
+    approvals: &[Approval],
+) -> Result<Envelope, HttpError> {
+    let request = serde_json::json!({ "body": body, "approvals": approvals });
+    let url = format!("{}/sign", state.signer_url.trim_end_matches('/'));
+    let resp = state
+        .signer
+        .post(url)
+        .json(&request)
+        .send()
+        .await
+        .map_err(|e| HttpError::Signer(e.to_string()))?;
+    if !resp.status().is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(HttpError::Signer(text));
+    }
+    resp.json::<Envelope>()
+        .await
+        .map_err(|e| HttpError::Signer(e.to_string()))
+}
+
+/// Expose the typed parameter shape for read-only tools in the catalog.
+pub fn tool_param_schema(name: &str) -> Option<serde_json::Value> {
+    crate::mcp::find(name).map(|t| t.input_schema)
+}
+
+/// Convenience helper for callers that need to build a typed param value.
+pub fn parse_params(action: proto::Action, value: serde_json::Value) -> Result<ActionParams, String> {
+    ActionParams::from_value(action, value).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use proto::{Action, PrincipalKind};
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    fn state(signer_url: &str) -> ApiState {
+        let svc = ApiService::new("https://console.example", 1, 1);
+        let ai = Principal { kind: PrincipalKind::AiAgent, id: "ai-1".into() };
+        svc.grant(ai, crate::Permission::Propose(Action::RestartService)).unwrap();
+        ApiState {
+            service: svc,
+            signer: Arc::new(Client::new()),
+            signer_url: signer_url.into(),
+            lab_auth: true,
+        }
+    }
+
+    async fn get(app: &Router, uri: &str, principal: Option<&str>) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().uri(uri);
+        if let Some(p) = principal {
+            req = req.header("x-safe-principal", p);
+        }
+        let resp = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let value = serde_json::from_slice(&body).unwrap_or(json!(null));
+        (status, value)
+    }
+
+    async fn post(app: &Router, uri: &str, principal: Option<&str>, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method("POST").uri(uri)
+            .header("content-type", "application/json");
+        if let Some(p) = principal {
+            req = req.header("x-safe-principal", p);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("post {uri}: {status} body={:?} ({e})", String::from_utf8_lossy(&bytes)))
+            .unwrap();
+        (status, value)
+    }
+
+    fn ai_header() -> String {
+        json!({"kind": "ai_agent", "id": "ai-1"}).to_string()
+    }
+
+    #[tokio::test]
+    async fn health_and_tool_catalog_are_public() {
+        let app = router(state("http://127.0.0.1:1"));
+        let (status, body) = get(&app, "/healthz", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!(null)); // plain-text body
+
+        let (status, body) = get(&app, "/mcp/tools", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let tools = body.as_array().unwrap();
+        assert_eq!(tools.len(), 9);
+        assert!(tools.iter().any(|t| t["name"] == "diagnose_host"));
+        assert_eq!(
+            tools.iter().find(|t| t["name"] == "fetch_file").unwrap()["input_schema"]
+                ["additionalProperties"],
+            json!(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn propose_requires_authenticated_principal() {
+        let app = router(state("http://127.0.0.1:1"));
+        let call = json!({
+            "tenant_id": "t1", "agent_id": "a1", "env": "prod",
+            "params": {"name": "nginx"}, "requested_by": {"kind": "ai_agent", "id": "spoof"}
+        });
+        let (status, _) = post(&app, "/mcp/tools/restart_service", None, call.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = post(
+            &app,
+            "/mcp/tools/restart_service",
+            Some(&ai_header()),
+            call,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"], "awaiting_approval");
+        let job_id = body["job_id"].as_str().unwrap();
+
+        let (status, rec) = get(&app, &format!("/mcp/jobs/{job_id}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rec["requested_by"]["id"], "ai-1");
+        // The spoofed principal from the JSON body was ignored.
+        assert_ne!(rec["requested_by"]["id"], "spoof");
+    }
+
+    #[tokio::test]
+    async fn lab_auth_can_be_disabled() {
+        let mut st = state("http://127.0.0.1:1");
+        st.lab_auth = false;
+        let app = router(st);
+        let call = json!({
+            "tenant_id": "t1", "agent_id": "a1", "env": "prod",
+            "params": {}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}
+        });
+        let (status, _) = post(&app, "/mcp/tools/inventory", Some(&ai_header()), call).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn console_view_shows_decoded_body_fields() {
+        let st = state("http://127.0.0.1:1");
+        let app = router(st);
+        let call = json!({
+            "tenant_id": "t1", "agent_id": "a1", "env": "prod",
+            "params": {"name": "nginx"}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}
+        });
+        let (status, body) = post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        let uri = format!("/jobs/{}", body["job_id"].as_str().unwrap());
+        let (status, view) = get(&app, &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["action"], "restart_service");
+        assert_eq!(view["agent_id"], "a1");
+        assert_eq!(view["state"], "awaiting_approval");
+        // No envelope yet, so no signed challenge is offered.
+        assert!(view["approval_challenge"].is_null());
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_is_bad_request() {
+        let app = router(state("http://127.0.0.1:1"));
+        let call = json!({
+            "tenant_id": "t1", "agent_id": "a1", "env": "prod",
+            "params": {}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}
+        });
+        let (status, _) = post(&app, "/mcp/tools/rm_rf", Some(&ai_header()), call).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

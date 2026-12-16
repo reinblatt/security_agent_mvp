@@ -149,6 +149,22 @@ pub enum Action {
 }
 
 impl Action {
+    /// Parse the closed action vocabulary used by MCP tools and policy files.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "diagnose_host" => Action::DiagnoseHost,
+            "fetch_file" => Action::FetchFile,
+            "inventory" => Action::Inventory,
+            "vuln_assess" => Action::VulnAssess,
+            "patch_host" => Action::PatchHost,
+            "apply_patch" => Action::ApplyPatch,
+            "rollback_patch" => Action::RollbackPatch,
+            "restart_service" => Action::RestartService,
+            "deploy_upatch" => Action::DeployUpatch,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Action::DiagnoseHost => "diagnose_host",

@@ -600,7 +600,6 @@ fn restart_of_non_allowlisted_service_is_policy_denied_and_audited() {
 
 #[test]
 fn fetch_file_outside_allowlist_and_symlink_are_refused() {
-    use agent_actions::ActionError;
     let f = Fixture::new();
 
     // Agent-side acceptance: non-allowlisted path.
@@ -621,14 +620,14 @@ fn fetch_file_outside_allowlist_and_symlink_are_refused() {
     );
 
     // Action layer: symlink traversal is refused even if allowlisted.
-    let dir = unique("fetch-sym");
-    let target = dir.join("target");
-    std::fs::write(&target, b"nope").unwrap();
-    let link = dir.join("link");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&target, &link).unwrap();
     #[cfg(unix)]
     {
+        use agent_actions::ActionError;
+        let dir = unique("fetch-sym");
+        let target = dir.join("target");
+        std::fs::write(&target, b"nope").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
         let policy = PolicyBundle {
             allowed_files: vec![link.to_string_lossy().to_string()],
             ..f.policy

@@ -13,3 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 rand.workspace = true
+axum.workspace = true
+tokio.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+
+[dev-dependencies]
+tower = "0.5"

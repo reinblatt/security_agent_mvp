@@ -69,6 +69,11 @@ pub struct ProposeResponse {
 #[derive(Clone)]
 pub struct ApiService {
     store: Arc<Mutex<BTreeMap<String, JobRecord>>>,
+    /// Canonical JobBody prepared for a mutating job before the WebAuthn
+    /// ceremony starts. The console signs a challenge over these exact bytes,
+    /// and the signer signs the same bytes (§9.3). Kept in memory for the lab;
+    /// production persists it alongside the job.
+    pending: Arc<Mutex<BTreeMap<String, JobBody>>>,
     rbac: Arc<Mutex<Rbac>>,
     console_base_url: String,
     pub policy_version: u64,
@@ -84,6 +89,7 @@ impl ApiService {
     ) -> Self {
         Self {
             store: Arc::new(Mutex::new(BTreeMap::new())),
+            pending: Arc::new(Mutex::new(BTreeMap::new())),
             rbac: Arc::new(Mutex::new(Rbac::new())),
             console_base_url: console_base_url.into(),
             policy_version,
@@ -94,6 +100,49 @@ impl ApiService {
 
     pub fn set_approver_set(&mut self, set: ApproverSet) {
         self.approver_set = Some(set);
+    }
+
+    /// WebAuthn RP configuration the console must use for the assertion.
+    pub fn webauthn_config(&self) -> Option<(String, String)> {
+        self.approver_set
+            .as_ref()
+            .map(|s| (s.rp_id.clone(), s.origin.clone()))
+    }
+
+    /// Prepare the canonical JobBody and its WebAuthn challenge for a mutating
+    /// job. Repeated calls return the **same** body so the console displays
+    /// exactly what the authenticator signs and what the signer signs (§9.3).
+    pub fn prepare_approval(&self, job_id: &str, now: i64) -> Result<(JobBody, String), ApiError> {
+        if let Some(body) = self.pending.lock().unwrap().get(job_id) {
+            let challenge = hex::encode(proto::approval_challenge(&body.canonical_bytes()));
+            return Ok((body.clone(), challenge));
+        }
+        let rec = self.get_job(job_id).ok_or(ApiError::NotFound)?;
+        if !rec.action.is_mutating() || rec.state != JobState::AwaitingApproval {
+            return Err(ApiError::BadRequest("job is not awaiting approval".into()));
+        }
+        let body = JobBody {
+            job_id: rec.id.clone(),
+            nonce: random_hex_128(),
+            tenant_id: rec.tenant_id.clone(),
+            agent_id: rec.agent_id.clone(),
+            action: rec.action,
+            params: rec.params.clone(),
+            issued_at: now,
+            expires_at: now + 900,
+            requested_by: rec.requested_by.clone(),
+            on_behalf_of: rec.on_behalf_of.clone(),
+            policy_version: self.policy_version,
+            trust_version: self.trust_version,
+        };
+        body.validate_structure()
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let challenge = hex::encode(proto::approval_challenge(&body.canonical_bytes()));
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(job_id.to_string(), body.clone());
+        Ok((body, challenge))
     }
 
     pub fn grant(&self, principal: Principal, permission: Permission) -> Result<(), RbacError> {
@@ -221,24 +270,33 @@ impl ApiService {
         if assertions.is_empty() {
             return Err(ApiError::Approval("approval_missing".into()));
         }
-        let body = JobBody {
-            job_id: rec.id.clone(),
-            nonce: random_hex_128(),
-            tenant_id: rec.tenant_id.clone(),
-            agent_id: rec.agent_id.clone(),
-            action: rec.action,
-            params: rec.params.clone(),
-            issued_at: now,
-            expires_at: now + 900,
-            requested_by: rec.requested_by.clone(),
-            on_behalf_of: rec.on_behalf_of.clone(),
-            policy_version: self.policy_version,
-            trust_version: self.trust_version,
+        // If the console already prepared a body, use those exact bytes so the
+        // authenticator signature and the signer signature cover the same job.
+        let body = match self.pending.lock().unwrap().get(job_id).cloned() {
+            Some(body) => body,
+            None => JobBody {
+                job_id: rec.id.clone(),
+                nonce: random_hex_128(),
+                tenant_id: rec.tenant_id.clone(),
+                agent_id: rec.agent_id.clone(),
+                action: rec.action,
+                params: rec.params.clone(),
+                issued_at: now,
+                expires_at: now + 900,
+                requested_by: rec.requested_by.clone(),
+                on_behalf_of: rec.on_behalf_of.clone(),
+                policy_version: self.policy_version,
+                trust_version: self.trust_version,
+            },
         };
         body.validate_structure()
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         let payload = body.canonical_bytes();
         let challenge = proto::approval_challenge(&payload);
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(job_id.to_string(), body.clone());
         let mut verified = Vec::new();
         for a in assertions {
             let approver = set

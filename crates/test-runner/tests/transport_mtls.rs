@@ -9,6 +9,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+fn skip_without_openssl() -> bool {
+    if !test_runner::openssl_available() {
+        eprintln!("skipping: openssl/sh not available");
+        return true;
+    }
+    false
+}
+
 fn run(cmd: &str, args: &[&str]) {
     let status = Command::new(cmd).args(args).status().unwrap();
     assert!(status.success(), "{cmd} {args:?}");
@@ -145,6 +153,9 @@ fn spki_pin(cert_pem_path: &std::path::Path) -> String {
 
 #[tokio::test]
 async fn mtls_happy_path_uses_tls13_and_hybrid_kx() {
+    if skip_without_openssl() {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("mtls-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -203,6 +214,9 @@ async fn mtls_happy_path_uses_tls13_and_hybrid_kx() {
 
 #[tokio::test]
 async fn agent_rejects_server_from_different_ca() {
+    if skip_without_openssl() {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("mtls-badca-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -249,6 +263,9 @@ async fn agent_rejects_server_from_different_ca() {
 
 #[tokio::test]
 async fn mtls_server_rejects_client_without_cert() {
+    if skip_without_openssl() {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("mtls-nocert-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

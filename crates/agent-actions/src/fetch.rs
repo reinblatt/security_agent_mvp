@@ -91,8 +91,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("os-release");
         std::fs::write(&file, b"NAME=Test\n").unwrap();
-        let p = policy(vec![&file.to_string_lossy()]);
-        let out = fetch_file(&p, &file.to_string_lossy()).unwrap();
+        // Use canonical path so the test is stable on Windows (verbatim prefix).
+        let file = std::fs::canonicalize(&file).unwrap();
+        let file_s = file.to_string_lossy().to_string();
+        let p = policy(vec![&file_s]);
+        let out = fetch_file(&p, &file_s).unwrap();
         assert_eq!(out.contents, b"NAME=Test\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -108,24 +111,21 @@ mod tests {
 
     #[test]
     fn symlink_rejected() {
-        let dir = std::env::temp_dir().join(format!("fetch-sym-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("secret");
-        std::fs::write(&target, b"secret").unwrap();
-        let link = dir.join("link");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        #[cfg(not(unix))]
-        return;
         #[cfg(unix)]
         {
+            let dir = std::env::temp_dir().join(format!("fetch-sym-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let target = dir.join("secret");
+            std::fs::write(&target, b"secret").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
             let p = policy(vec![&link.to_string_lossy()]);
             assert!(matches!(
                 fetch_file(&p, &link.to_string_lossy()),
                 Err(ActionError::SymlinkDenied)
             ));
+            let _ = std::fs::remove_dir_all(&dir);
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

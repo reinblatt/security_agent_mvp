@@ -4,7 +4,7 @@
 //! decisions. This does **not** perform binary self-replacement; it only
 //! decides what to fetch/apply next.
 
-use trust::{RolloutDecision, TargetKind, TargetRelease, TargetsMetadata, Trust, TrustError};
+use trust::{RolloutDecision, TargetKind, TargetRelease, Trust, TrustError};
 
 #[derive(Debug, Clone)]
 pub struct UpdateEvaluator {

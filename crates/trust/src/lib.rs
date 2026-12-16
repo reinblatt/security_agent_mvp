@@ -484,17 +484,22 @@ impl PolicyBundle {
     }
 
     /// Reject path traversal and require an exact/prefix-allowlisted absolute
-    /// path with no `..` segments.
+    /// path with no `..` segments. Uses the platform path separator so this is
+    /// correct on Linux (deployment) and Windows (development/CI).
     pub fn file_allowed(&self, path: &str) -> bool {
-        if !path.starts_with('/') {
+        // Accept POSIX absolute paths (the deployment form, and what signed
+        // policies use) as well as native absolute paths for dev/CI hosts.
+        if !path.starts_with('/') && !std::path::Path::new(path).is_absolute() {
             return false;
         }
-        if path.split('/').any(|seg| seg == "..") {
+        if path.split(['/', '\\']).any(|seg| seg == "..") {
             return false;
         }
         self.allowed_files.iter().any(|pattern| {
             if let Some(prefix) = pattern.strip_suffix("/*") {
-                path == prefix || path.starts_with(&format!("{prefix}/"))
+                path == prefix
+                    || path.starts_with(&format!("{prefix}/"))
+                    || path.starts_with(&format!("{prefix}\\"))
             } else {
                 pattern == path
             }

@@ -8,11 +8,13 @@
 //!   invariant;
 //! * [`mcp`] — the typed MCP tool registry and request shaping;
 //! * [`vuln`] — CVE matching and patch-catalog selection;
-//! * [`nvd`] — offline NVD seed and patch-catalog loading/validation.
+//! * [`nvd`] — offline NVD seed and patch-catalog loading/validation;
+//! * [`http`] — the axum HTTP surface (MCP tools, console view, approvals).
 //!
-//! The HTTP server, persistence, signer calls and console are wired in later
-//! phases; keeping this logic pure makes it exhaustively unit-testable.
+//! Persistence remains in-memory in the lab; the security-relevant domain
+//! logic stays I/O-free and exhaustively unit-testable.
 
+pub mod http;
 pub mod jobs;
 pub mod mcp;
 pub mod nvd;
@@ -20,8 +22,12 @@ pub mod rbac;
 pub mod service;
 pub mod vuln;
 
+pub use http::{ApiState, ErrorResponse, HttpError};
 pub use jobs::{Job, JobError, JobState, Transition};
 pub use mcp::{McpError, ToolRequest, ToolSpec};
 pub use nvd::{NvdSeed, PatchCatalog, SeedError};
 pub use rbac::{Permission, Rbac, RbacError};
+
+// Types used by HTTP callers to configure grants.
+pub use rbac::Grant;
 pub use service::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};

@@ -7,10 +7,11 @@
 
 use crate::jobs::JobState;
 use proto::{Action, ActionParams};
+use serde::Serialize;
 use serde_json::{json, Value};
 use thiserror::Error;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub action: Action,
