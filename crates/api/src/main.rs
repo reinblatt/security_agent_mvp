@@ -1,5 +1,6 @@
-use api::{ApiService, ApiState};
+use api::{ApiService, ApiState, Permission};
 use axum::Router;
+use proto::{Action, Principal, PrincipalKind};
 use reqwest::Client;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -27,6 +28,38 @@ async fn main() -> ExitCode {
         .unwrap_or(1);
 
     let mut service = ApiService::new(console_base_url, policy_version, trust_version);
+
+    if lab_auth {
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-lab".into(),
+        };
+        let alice = Principal {
+            kind: PrincipalKind::Human,
+            id: "alice".into(),
+        };
+        for action in [
+            Action::DiagnoseHost,
+            Action::FetchFile,
+            Action::Inventory,
+            Action::VulnAssess,
+            Action::PatchHost,
+            Action::ApplyPatch,
+            Action::RollbackPatch,
+            Action::RestartService,
+            Action::DeployUpatch,
+        ] {
+            service
+                .grant(ai.clone(), Permission::Propose(action))
+                .unwrap();
+            service
+                .grant(alice.clone(), Permission::Propose(action))
+                .unwrap();
+            service
+                .grant(alice.clone(), Permission::approve_all_envs(action))
+                .unwrap();
+        }
+    }
 
     // Optional: load approver set (signed, verified by root). Fail closed if
     // paths are provided but invalid.
