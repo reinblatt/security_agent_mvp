@@ -1,11 +1,11 @@
 use crate::jobs::{Job, JobError, JobState};
 use crate::mcp;
 use crate::nvd::{NvdSeed, PatchCatalog};
-use crate::rbac::{Permission, Rbac, RbacError};
+use crate::rbac::{Grant, Permission, Rbac, RbacError};
+use crate::store::{ApiStore, AuditEvent, MemoryStore};
 use crate::vuln::{Finding, Package, PatchCandidate};
 use proto::{ActionParams, Envelope, JobBody, Principal};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use trust::ApproverSet;
@@ -26,6 +26,8 @@ pub enum ApiError {
     BadRequest(String),
     #[error("approval: {0}")]
     Approval(String),
+    #[error("storage: {0}")]
+    Storage(String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -68,12 +70,7 @@ pub struct ProposeResponse {
 
 #[derive(Clone)]
 pub struct ApiService {
-    store: Arc<Mutex<BTreeMap<String, JobRecord>>>,
-    /// Canonical JobBody prepared for a mutating job before the WebAuthn
-    /// ceremony starts. The console signs a challenge over these exact bytes,
-    /// and the signer signs the same bytes (§9.3). Kept in memory for the lab;
-    /// production persists it alongside the job.
-    pending: Arc<Mutex<BTreeMap<String, JobBody>>>,
+    store: Arc<dyn ApiStore>,
     rbac: Arc<Mutex<Rbac>>,
     console_base_url: String,
     pub policy_version: u64,
@@ -87,15 +84,35 @@ impl ApiService {
         policy_version: u64,
         trust_version: u64,
     ) -> Self {
+        Self::with_store(
+            Arc::new(MemoryStore::default()),
+            console_base_url,
+            policy_version,
+            trust_version,
+        )
+    }
+
+    pub fn with_store(
+        store: Arc<dyn ApiStore>,
+        console_base_url: impl Into<String>,
+        policy_version: u64,
+        trust_version: u64,
+    ) -> Self {
         Self {
-            store: Arc::new(Mutex::new(BTreeMap::new())),
-            pending: Arc::new(Mutex::new(BTreeMap::new())),
+            store,
             rbac: Arc::new(Mutex::new(Rbac::new())),
             console_base_url: console_base_url.into(),
             policy_version,
             trust_version,
             approver_set: None,
         }
+    }
+
+    pub async fn load_grants(&self) -> Result<(), ApiError> {
+        let grants = self.store.list_grants().await?;
+        let rbac = Rbac::from_grants(grants)?;
+        *self.rbac.lock().unwrap() = rbac;
+        Ok(())
     }
 
     pub fn set_approver_set(&mut self, set: ApproverSet) {
@@ -112,12 +129,16 @@ impl ApiService {
     /// Prepare the canonical JobBody and its WebAuthn challenge for a mutating
     /// job. Repeated calls return the **same** body so the console displays
     /// exactly what the authenticator signs and what the signer signs (§9.3).
-    pub fn prepare_approval(&self, job_id: &str, now: i64) -> Result<(JobBody, String), ApiError> {
-        if let Some(body) = self.pending.lock().unwrap().get(job_id) {
+    pub async fn prepare_approval(
+        &self,
+        job_id: &str,
+        now: i64,
+    ) -> Result<(JobBody, String), ApiError> {
+        if let Some(body) = self.store.get_pending(job_id).await? {
             let challenge = hex::encode(proto::approval_challenge(&body.canonical_bytes()));
-            return Ok((body.clone(), challenge));
+            return Ok((body, challenge));
         }
-        let rec = self.get_job(job_id).ok_or(ApiError::NotFound)?;
+        let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
         if !rec.action.is_mutating() || rec.state != JobState::AwaitingApproval {
             return Err(ApiError::BadRequest("job is not awaiting approval".into()));
         }
@@ -138,22 +159,41 @@ impl ApiService {
         body.validate_structure()
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         let challenge = hex::encode(proto::approval_challenge(&body.canonical_bytes()));
-        self.pending
-            .lock()
-            .unwrap()
-            .insert(job_id.to_string(), body.clone());
+        self.store.insert_pending(job_id, &body).await?;
+        self.audit(now, &rec, "approval_challenge", None, Vec::new())
+            .await?;
         Ok((body, challenge))
     }
 
-    pub fn grant(&self, principal: Principal, permission: Permission) -> Result<(), RbacError> {
-        self.rbac.lock().unwrap().grant(principal, permission)
+    pub async fn grant(
+        &self,
+        principal: Principal,
+        permission: Permission,
+    ) -> Result<(), ApiError> {
+        let mut candidate = self.rbac.lock().unwrap().clone();
+        candidate.grant(principal.clone(), permission.clone())?;
+        self.store
+            .insert_grant(&Grant {
+                principal,
+                permission,
+            })
+            .await?;
+        *self.rbac.lock().unwrap() = candidate;
+        Ok(())
     }
 
-    pub fn get_job(&self, id: &str) -> Option<JobRecord> {
-        self.store.lock().unwrap().get(id).cloned()
+    pub async fn get_job(&self, id: &str) -> Result<Option<JobRecord>, ApiError> {
+        self.store.get_job(id).await
     }
 
-    pub fn propose(
+    pub async fn list_audit(
+        &self,
+        job_id: Option<&str>,
+    ) -> Result<Vec<AuditEvent>, ApiError> {
+        self.store.list_audit(job_id).await
+    }
+
+    pub async fn propose(
         &self,
         tool: &str,
         req: ProposeRequest,
@@ -195,20 +235,22 @@ impl ApiService {
             state: record.state,
             console_url: record.console_url.clone(),
         };
-        self.store.lock().unwrap().insert(record.id.clone(), record);
+        self.store.insert_job(&record).await?;
+        self.audit(now, &record, "proposed", None, Vec::new())
+            .await?;
         Ok(resp)
     }
 
     /// Approve a mutating job (legacy path without WebAuthn assertions).
     /// Returns the JobBody to be signed; caller attaches signature via signer service.
-    pub fn approve(
+    pub async fn approve(
         &self,
         job_id: &str,
         approver: &Principal,
         env: &str,
         now: i64,
     ) -> Result<JobBody, ApiError> {
-        let rec = self.get_job(job_id).ok_or(ApiError::NotFound)?;
+        let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
         if !rec.action.is_mutating() {
             return Err(ApiError::BadRequest("job is not mutating".into()));
         }
@@ -241,19 +283,27 @@ impl ApiService {
         };
         body.validate_structure()
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        self.audit(
+            now,
+            &rec,
+            "approved_legacy",
+            None,
+            vec![approver.id.clone()],
+        )
+        .await?;
         Ok(body)
     }
 
     /// Approve with WebAuthn assertions (Phase 5). Verifies assertions against
     /// the configured ApproverSet, enforces RBAC and separation of duties.
-    pub fn approve_with_assertions(
+    pub async fn approve_with_assertions(
         &self,
         job_id: &str,
         env: &str,
         now: i64,
         assertions: &[proto::Approval],
     ) -> Result<(JobBody, Vec<proto::Approval>), ApiError> {
-        let rec = self.get_job(job_id).ok_or(ApiError::NotFound)?;
+        let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
         if !rec.action.is_mutating() {
             return Err(ApiError::BadRequest("job is not mutating".into()));
         }
@@ -272,7 +322,7 @@ impl ApiService {
         }
         // If the console already prepared a body, use those exact bytes so the
         // authenticator signature and the signer signature cover the same job.
-        let body = match self.pending.lock().unwrap().get(job_id).cloned() {
+        let body = match self.store.get_pending(job_id).await? {
             Some(body) => body,
             None => JobBody {
                 job_id: rec.id.clone(),
@@ -293,10 +343,7 @@ impl ApiService {
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         let payload = body.canonical_bytes();
         let challenge = proto::approval_challenge(&payload);
-        self.pending
-            .lock()
-            .unwrap()
-            .insert(job_id.to_string(), body.clone());
+        self.store.insert_pending(job_id, &body).await?;
         let mut verified = Vec::new();
         for a in assertions {
             let approver = set
@@ -341,27 +388,35 @@ impl ApiService {
         if verified.len() < threshold {
             return Err(ApiError::Approval("approval_missing".into()));
         }
+        self.audit(
+            now,
+            &rec,
+            "approval_verified",
+            None,
+            verified.iter().map(|a| a.approver_id.clone()).collect(),
+        )
+        .await?;
         Ok((body, verified))
     }
 
-    pub fn mark_approved(
+    pub async fn mark_approved(
         &self,
         job_id: &str,
         envelope: Envelope,
         now: i64,
     ) -> Result<JobRecord, ApiError> {
         self.mark_approved_with_approvals(job_id, envelope, Vec::new(), now)
+            .await
     }
 
-    pub fn mark_approved_with_approvals(
+    pub async fn mark_approved_with_approvals(
         &self,
         job_id: &str,
         envelope: Envelope,
         approvals: Vec<proto::Approval>,
         now: i64,
     ) -> Result<JobRecord, ApiError> {
-        let mut guard = self.store.lock().unwrap();
-        let rec = guard.get_mut(job_id).ok_or(ApiError::NotFound)?;
+        let mut rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
         let mut job = Job::new(rec.id.clone(), rec.action, rec.created_at);
         if rec.state == JobState::AwaitingApproval {
             job.restore(rec.state, rec.updated_at, Vec::new());
@@ -376,7 +431,19 @@ impl ApiService {
         rec.updated_at = job.updated_at();
         rec.envelope = Some(envelope);
         rec.approvals = approvals;
-        Ok(rec.clone())
+        self.store.update_job(&rec).await?;
+        self.audit(
+            now,
+            &rec,
+            "approved",
+            None,
+            rec.approvals
+                .iter()
+                .map(|a| a.approver_id.clone())
+                .collect(),
+        )
+        .await?;
+        Ok(rec)
     }
 
     /// Phase 8: assess vulnerabilities from inventory using a loaded seed+catalog.
@@ -387,6 +454,25 @@ impl ApiService {
         catalog: &PatchCatalog,
     ) -> (Vec<Finding>, Vec<PatchCandidate>) {
         catalog.assess_and_plan(seed, inventory)
+    }
+
+    async fn audit(
+        &self,
+        at: i64,
+        record: &JobRecord,
+        decision: impl Into<String>,
+        reason: Option<String>,
+        approvers: Vec<String>,
+    ) -> Result<(), ApiError> {
+        self.store
+            .insert_audit(&AuditEvent::new(
+                at,
+                record,
+                decision,
+                reason,
+                approvers,
+            ))
+            .await
     }
 }
 
@@ -416,12 +502,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ai_proposes_mutating_job_human_sees_awaiting_approval() {
+    #[tokio::test]
+    async fn ai_proposes_mutating_job_human_sees_awaiting_approval() {
         let svc = ApiService::new("https://console.local", 1, 1);
         svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .await
             .unwrap();
         svc.grant(human(), Permission::approve(Action::RestartService, "prod"))
+            .await
             .unwrap();
 
         let resp = svc
@@ -437,30 +525,43 @@ mod tests {
                 },
                 100,
             )
+            .await
             .unwrap();
         assert_eq!(resp.state, JobState::AwaitingApproval);
-        let job = svc.get_job(&resp.job_id).unwrap();
+        let job = svc.get_job(&resp.job_id).await.unwrap().unwrap();
         assert_eq!(job.state, JobState::AwaitingApproval);
         assert!(job.console_url.contains(&resp.job_id));
 
-        let err = svc.approve(&resp.job_id, &ai(), "prod", 110).unwrap_err();
+        let err = svc
+            .approve(&resp.job_id, &ai(), "prod", 110)
+            .await
+            .unwrap_err();
         assert!(matches!(err, ApiError::Rbac(_)));
 
-        let body = svc.approve(&resp.job_id, &human(), "prod", 110).unwrap();
+        let body = svc
+            .approve(&resp.job_id, &human(), "prod", 110)
+            .await
+            .unwrap();
         assert_eq!(body.action, Action::RestartService);
         assert_eq!(body.agent_id, "a1");
+
+        let audit = svc.list_audit(Some(&resp.job_id)).await.unwrap();
+        assert!(audit.iter().any(|e| e.decision == "proposed"));
+        assert!(audit.iter().any(|e| e.decision == "approved_legacy"));
     }
 
-    #[test]
-    fn self_approval_denied() {
+    #[tokio::test]
+    async fn self_approval_denied() {
         let svc = ApiService::new("https://console.local", 1, 1);
         let alice = human();
         svc.grant(alice.clone(), Permission::Propose(Action::RestartService))
+            .await
             .unwrap();
         svc.grant(
             alice.clone(),
             Permission::approve(Action::RestartService, "prod"),
         )
+        .await
         .unwrap();
         let resp = svc
             .propose(
@@ -475,8 +576,12 @@ mod tests {
                 },
                 100,
             )
+            .await
             .unwrap();
-        let err = svc.approve(&resp.job_id, &alice, "prod", 110).unwrap_err();
+        let err = svc
+            .approve(&resp.job_id, &alice, "prod", 110)
+            .await
+            .unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(m) if m == "self_approval"));
     }
 
@@ -495,10 +600,11 @@ mod tests {
         assert!(!candidates.is_empty());
     }
 
-    #[test]
-    fn approve_with_assertions_requires_approver_set() {
+    #[tokio::test]
+    async fn approve_with_assertions_requires_approver_set() {
         let svc = ApiService::new("https://console.local", 1, 1);
         svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .await
             .unwrap();
         let resp = svc
             .propose(
@@ -513,15 +619,17 @@ mod tests {
                 },
                 100,
             )
+            .await
             .unwrap();
         let err = svc
             .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .await
             .unwrap_err();
         assert!(matches!(err, ApiError::Approval(m) if m.contains("approver set")));
     }
 
-    #[test]
-    fn approve_with_assertions_rejects_empty_assertions() {
+    #[tokio::test]
+    async fn approve_with_assertions_rejects_empty_assertions() {
         let mut svc = ApiService::new("https://console.local", 1, 1);
         svc.set_approver_set(trust::ApproverSet {
             version: 1,
@@ -532,6 +640,7 @@ mod tests {
             origin: "https://console.local".into(),
         });
         svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .await
             .unwrap();
         let resp = svc
             .propose(
@@ -546,17 +655,20 @@ mod tests {
                 },
                 100,
             )
+            .await
             .unwrap();
         let err = svc
             .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .await
             .unwrap_err();
         assert!(matches!(err, ApiError::Approval(m) if m == "approval_missing"));
     }
 
-    #[test]
-    fn read_only_job_is_approved_immediately() {
+    #[tokio::test]
+    async fn read_only_job_is_approved_immediately() {
         let svc = ApiService::new("https://console.local", 1, 1);
         svc.grant(ai(), Permission::Propose(Action::Inventory))
+            .await
             .unwrap();
         let resp = svc
             .propose(
@@ -571,6 +683,7 @@ mod tests {
                 },
                 100,
             )
+            .await
             .unwrap();
         assert_eq!(resp.state, JobState::Approved);
     }

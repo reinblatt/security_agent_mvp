@@ -8,9 +8,11 @@
 //! * Approval is a human action; `System` principals are likewise not approvers.
 
 use proto::{Action, Principal, PrincipalKind};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Permission {
     /// `jobs.propose:<action>`.
     Propose(Action),
@@ -67,13 +69,13 @@ pub enum RbacError {
     Denied,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub principal: Principal,
     pub permission: Permission,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Rbac {
     grants: Vec<Grant>,
 }
@@ -81,6 +83,14 @@ pub struct Rbac {
 impl Rbac {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn from_grants(grants: impl IntoIterator<Item = Grant>) -> Result<Self, RbacError> {
+        let mut rbac = Self::new();
+        for grant in grants {
+            rbac.grant(grant.principal, grant.permission)?;
+        }
+        Ok(rbac)
     }
 
     /// Add a grant. Approval permissions are refused for non-human principals.

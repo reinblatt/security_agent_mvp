@@ -9,10 +9,12 @@
 //! * [`mcp`] — the typed MCP tool registry and request shaping;
 //! * [`vuln`] — CVE matching and patch-catalog selection;
 //! * [`nvd`] — offline NVD seed and patch-catalog loading/validation;
-//! * [`http`] — the axum HTTP surface (MCP tools, console view, approvals).
+//! * [`http`] — the axum HTTP surface (MCP tools, console view, approvals);
+//! * [`store`] — in-memory and Postgres-backed persistence for jobs, pending
+//!   approvals, RBAC grants, and audit events.
 //!
-//! Persistence remains in-memory in the lab; the security-relevant domain
-//! logic stays I/O-free and exhaustively unit-testable.
+//! The security-relevant domain logic stays I/O-free and exhaustively
+//! unit-testable; persistence is behind the [`store::ApiStore`] trait.
 
 pub mod http;
 pub mod jobs;
@@ -20,6 +22,7 @@ pub mod mcp;
 pub mod nvd;
 pub mod rbac;
 pub mod service;
+pub mod store;
 pub mod vuln;
 
 pub use http::{ApiState, ErrorResponse, HttpError};
@@ -31,3 +34,4 @@ pub use rbac::{Permission, Rbac, RbacError};
 // Types used by HTTP callers to configure grants.
 pub use rbac::Grant;
 pub use service::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
+pub use store::{ApiStore, AuditEvent, MemoryStore, PgStore};

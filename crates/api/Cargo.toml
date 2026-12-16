@@ -20,6 +20,8 @@ rand.workspace = true
 axum.workspace = true
 tokio.workspace = true
 reqwest = { workspace = true, features = ["json"] }
+async-trait.workspace = true
+sqlx.workspace = true
 
 [dev-dependencies]
 tower = "0.5"

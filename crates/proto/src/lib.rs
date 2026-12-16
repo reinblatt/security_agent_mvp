@@ -208,6 +208,16 @@ pub enum PrincipalKind {
     System,
 }
 
+impl PrincipalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrincipalKind::Human => "human",
+            PrincipalKind::AiAgent => "ai_agent",
+            PrincipalKind::System => "system",
+        }
+    }
+}
+
 /// A requesting principal: `{ kind, id }`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

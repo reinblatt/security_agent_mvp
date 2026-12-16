@@ -43,6 +43,22 @@ impl JobState {
         }
     }
 
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "proposed" => Some(JobState::Proposed),
+            "awaiting_approval" => Some(JobState::AwaitingApproval),
+            "approved" => Some(JobState::Approved),
+            "dispatched" => Some(JobState::Dispatched),
+            "running" => Some(JobState::Running),
+            "succeeded" => Some(JobState::Succeeded),
+            "failed" => Some(JobState::Failed),
+            "rolled_back" => Some(JobState::RolledBack),
+            "refused" => Some(JobState::Refused),
+            "expired" => Some(JobState::Expired),
+            _ => None,
+        }
+    }
+
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
