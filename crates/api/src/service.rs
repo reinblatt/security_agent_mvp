@@ -76,6 +76,8 @@ pub struct ApiService {
     pub policy_version: u64,
     pub trust_version: u64,
     approver_set: Option<ApproverSet>,
+    vuln_seed: Option<NvdSeed>,
+    patch_catalog: Option<PatchCatalog>,
 }
 
 impl ApiService {
@@ -105,6 +107,8 @@ impl ApiService {
             policy_version,
             trust_version,
             approver_set: None,
+            vuln_seed: None,
+            patch_catalog: None,
         }
     }
 
@@ -117,6 +121,25 @@ impl ApiService {
 
     pub fn set_approver_set(&mut self, set: ApproverSet) {
         self.approver_set = Some(set);
+    }
+
+    /// Load the offline NVD seed and curated patch catalog used by
+    /// [`Self::assess_loaded`] (§12.3). Both must be provided together.
+    pub fn set_vuln_data(&mut self, seed: NvdSeed, catalog: PatchCatalog) {
+        self.vuln_seed = Some(seed);
+        self.patch_catalog = Some(catalog);
+    }
+
+    /// Assess an inventory against the loaded seed+catalog. Fails closed when
+    /// vuln data was not configured at startup.
+    pub fn assess_loaded(
+        &self,
+        inventory: &[Package],
+    ) -> Result<(Vec<Finding>, Vec<PatchCandidate>), ApiError> {
+        match (&self.vuln_seed, &self.patch_catalog) {
+            (Some(seed), Some(catalog)) => Ok(self.assess_vulns(inventory, seed, catalog)),
+            _ => Err(ApiError::BadRequest("vuln data not configured".into())),
+        }
     }
 
     /// WebAuthn RP configuration the console must use for the assertion.

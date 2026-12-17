@@ -118,6 +118,35 @@ async fn main() -> ExitCode {
         eprintln!("loaded approver set (verified)");
     }
 
+    // Optional: offline NVD seed + patch catalog for /vuln/assess (§12.3).
+    // Both paths must be provided together; fail closed on parse errors.
+    match (arg("NVD_SEED_PATH"), arg("PATCH_CATALOG_PATH")) {
+        (Some(seed_path), Some(catalog_path)) => {
+            let loaded = (|| -> Result<(), String> {
+                let seed_bytes =
+                    std::fs::read(&seed_path).map_err(|e| format!("{seed_path}: {e}"))?;
+                let catalog_bytes =
+                    std::fs::read(&catalog_path).map_err(|e| format!("{catalog_path}: {e}"))?;
+                let seed = api::NvdSeed::from_json(&seed_bytes)
+                    .map_err(|e| format!("nvd seed invalid: {e}"))?;
+                let catalog = api::PatchCatalog::from_json(&catalog_bytes)
+                    .map_err(|e| format!("patch catalog invalid: {e}"))?;
+                service.set_vuln_data(seed, catalog);
+                Ok(())
+            })();
+            if let Err(e) = loaded {
+                eprintln!("vuln data: {e}");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("loaded vuln data (seed + patch catalog)");
+        }
+        (None, None) => {}
+        _ => {
+            eprintln!("NVD_SEED_PATH and PATCH_CATALOG_PATH must be set together");
+            return ExitCode::FAILURE;
+        }
+    }
+
     let state = ApiState {
         service,
         signer: Arc::new(Client::new()),

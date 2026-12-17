@@ -141,7 +141,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/console/app.js", get(console_app_js))
         .route("/console/app.css", get(console_app_css))
         .route("/console/webauthn", get(console_webauthn_config))
-        .route("/console/attestation", post(console_attestation));
+        .route("/console/attestation", post(console_attestation))
+        .route("/vuln/assess", post(vuln_assess));
     #[cfg(feature = "console-wasm")]
     let app = app.route("/console/console.wasm", get(console_wasm));
     app.with_state(state)
@@ -233,6 +234,28 @@ async fn console_attestation(
         "rp_id_hash_ok": att.rp_id_hash_hex == rp_id_hash,
         "rp_id": rp_id,
         "note": "verify rp_id_hash_ok, then register via `keyctl approver-add`",
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VulnAssessRequest {
+    /// Package inventory to match against the loaded NVD seed (§12.3).
+    pub packages: Vec<crate::vuln::Package>,
+}
+
+/// Server-side CVE matching: agent-returned inventory in, findings + patch
+/// candidates out (§12.3). Requires an authenticated principal.
+async fn vuln_assess(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(req): Json<VulnAssessRequest>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let _ = principal(&headers, &state)?;
+    let (findings, candidates) = state.service.assess_loaded(&req.packages)?;
+    Ok(Json(serde_json::json!({
+        "findings": findings,
+        "candidates": candidates,
     })))
 }
 
@@ -646,5 +669,39 @@ mod tests {
         });
         let (status, _) = post(&app, "/mcp/tools/rm_rf", Some(&ai_header()), call).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn vuln_assess_requires_principal_and_loaded_data() {
+        let app = router(state("http://127.0.0.1:1").await);
+        let body = json!({"packages": [{"name": "openssl", "version": "3.0.1"}]});
+
+        // No principal -> 401.
+        let (status, _) = post(&app, "/vuln/assess", None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Authenticated but no seed/catalog configured -> 400.
+        let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(resp["error"].as_str().unwrap().contains("vuln data"));
+
+        // With seed+catalog loaded -> findings and candidates.
+        let mut svc = ApiService::new("https://console.example", 1, 1);
+        let seed = crate::NvdSeed::from_json(include_bytes!("../testdata/nvd_seed.json")).unwrap();
+        let catalog =
+            crate::PatchCatalog::from_json(include_bytes!("../testdata/patch_catalog.json"))
+                .unwrap();
+        svc.set_vuln_data(seed, catalog);
+        let app = router(ApiState {
+            service: svc,
+            signer: Arc::new(Client::new()),
+            signer_url: "http://127.0.0.1:1".into(),
+            lab_auth: true,
+        });
+        let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body).await;
+        assert_eq!(status, StatusCode::OK, "body={resp}");
+        let findings = resp["findings"].as_array().unwrap();
+        assert!(findings.iter().any(|f| f["cve_id"] == "CVE-2024-0001"));
+        assert!(!resp["candidates"].as_array().unwrap().is_empty());
     }
 }

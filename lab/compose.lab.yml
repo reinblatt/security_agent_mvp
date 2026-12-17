@@ -52,8 +52,11 @@ services:
       ROOT_PATH: "/lab/trust/root.json"
       APPROVERS_PATH: "/lab/trust/approvers.signed.json"
       DATABASE_URL: "postgres://postgres:postgres@db:5432/safe_endpoint_api"
+      NVD_SEED_PATH: "/vuln/nvd_seed.json"
+      PATCH_CATALOG_PATH: "/vuln/patch_catalog.json"
     volumes:
       - labstate:/lab:ro
+      - ../crates/api/testdata:/vuln:ro
     networks: [mgmt]
     ports:
       - "127.0.0.1:8080:8080"

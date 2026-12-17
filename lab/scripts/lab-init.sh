@@ -15,6 +15,14 @@ set -euo pipefail
 OUT="${1:-/lab}"
 mkdir -p "$OUT/pki" "$OUT/agent" "$OUT/ingest"
 
+# Init is once-per-volume: regenerating the CA/trust material on every `up`
+# would invalidate certs held by long-running services. Wipe the volume
+# (`compose down -v`) for a fresh lab.
+if [ -f "$OUT/.initialized" ]; then
+  echo "[lab-init] already initialized, skipping"
+  exit 0
+fi
+
 echo "[lab-init] generating trust metadata..."
 keyctl lab-init --out "$OUT/trust"
 
@@ -124,4 +132,5 @@ EOF
 echo -n "$ENROLL_TOKEN" > "$OUT/ingest/enroll-agent-token"
 chmod 600 "$OUT/ingest/enroll-agent-token"
 
+touch "$OUT/.initialized"
 echo "[lab-init] done."
