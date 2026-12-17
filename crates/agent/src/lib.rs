@@ -103,6 +103,7 @@ impl Processor {
                     &job.body.requested_by,
                     job.body.on_behalf_of.as_deref(),
                     &job.approvers,
+                    None,
                 )?;
                 Ok(Outcome::Accepted(Box::new(job)))
             }
@@ -133,6 +134,7 @@ impl Processor {
                     },
                     on_behalf_of.as_deref(),
                     &[],
+                    None,
                 )?;
                 Ok(Outcome::Refused(refusal))
             }
@@ -156,12 +158,8 @@ impl Processor {
             &job.body.requested_by,
             job.body.on_behalf_of.as_deref(),
             &job.approvers,
+            result_digest,
         )?;
-        if let Some(digest) = result_digest {
-            // Stored as a separate entry to keep the core schema simple; the
-            // result digest is bound to the same job id.
-            let _ = digest;
-        }
         Ok(())
     }
 
@@ -176,6 +174,7 @@ impl Processor {
         requested_by: &Principal,
         on_behalf_of: Option<&str>,
         approvers: &[String],
+        result_digest: Option<String>,
     ) -> io::Result<()> {
         self.audit.append(AuditRecord {
             time: now,
@@ -186,7 +185,7 @@ impl Processor {
             requested_by: principal_str(requested_by),
             on_behalf_of: on_behalf_of.map(|s| s.to_string()),
             approvers: approvers.to_vec(),
-            result_digest: None,
+            result_digest,
         })?;
         Ok(())
     }
