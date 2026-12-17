@@ -1,0 +1,26 @@
+# VM acceptance topology. Override IMAGE_* values to use approved lab mirrors.
+Vagrant.configure("2") do |config|
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  hosts = {
+    "ubuntu2404" => ENV.fetch("VM_UBUNTU_BOX", "bento/ubuntu-24.04"),
+    "debian12" => ENV.fetch("VM_DEBIAN_BOX", "bento/debian-12"),
+    "rocky9" => ENV.fetch("VM_ROCKY_BOX", "bento/rockylinux-9"),
+  }
+
+  hosts.each do |name, box|
+    config.vm.define name do |vm|
+      vm.vm.box = box
+      vm.vm.hostname = name
+      vm.vm.provider "virtualbox" do |vb|
+        vb.memory = 2048
+        vb.cpus = 2
+      end
+      vm.vm.provider "hyperv" do |hv|
+        hv.memory = 2048
+        hv.cpus = 2
+      end
+      vm.vm.provision "shell", path: "provision.sh"
+    end
+  end
+end
