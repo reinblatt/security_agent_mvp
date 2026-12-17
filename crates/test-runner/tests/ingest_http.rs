@@ -347,6 +347,8 @@ async fn dispatch_flow_enabled() {
         machine_id_hash: "m".into(),
         cert_serial: "s1".into(),
         revoked: false,
+        identity_ed25519: String::new(),
+        identity_ml_dsa: String::new(),
     });
     let server = IngestServer::new(svc);
 

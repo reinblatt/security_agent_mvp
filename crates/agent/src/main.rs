@@ -343,6 +343,8 @@ fn enroll(args: &[String]) -> ExitCode {
         hostname,
         os,
         machine_id_hash,
+        identity_ed25519: String::new(),
+        identity_ml_dsa: String::new(),
     };
     let rt = match tokio_rt() {
         Ok(rt) => rt,

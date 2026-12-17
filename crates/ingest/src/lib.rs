@@ -307,6 +307,8 @@ mod tests {
             hostname: "h".to_string(),
             os: "linux".to_string(),
             machine_id_hash: "m".to_string(),
+            identity_ed25519: String::new(),
+            identity_ml_dsa: String::new(),
         }
     }
 

@@ -355,6 +355,8 @@ mod tests {
             hostname: "h".into(),
             os: "linux".into(),
             machine_id_hash: "m".into(),
+            identity_ed25519: String::new(),
+            identity_ml_dsa: String::new(),
         };
         let rec = store.enroll(&req, 900, "serial1".into()).unwrap();
         assert_eq!(rec.env, "prod");
@@ -388,6 +390,8 @@ mod tests {
             hostname: "h".into(),
             os: "linux".into(),
             machine_id_hash: "m".into(),
+            identity_ed25519: String::new(),
+            identity_ml_dsa: String::new(),
         };
         store.enroll(&req, 900, "s1".into()).unwrap();
 
