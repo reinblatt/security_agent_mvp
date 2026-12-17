@@ -18,7 +18,10 @@ pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
 pub use identity::agent_id;
 pub use seen::SeenSet;
-pub use updates::{StubWasmExecutor, UpdateEvaluator, WasmExecutor, WasmLoadError};
+pub use updates::{
+    StubWasmExecutor, UpdateEvaluator, WasiPreopen, WasmExecutor, WasmLoadError, WasmtimeExecutor,
+    DEFAULT_MODULE_FUEL,
+};
 
 use proto::{Envelope, JobBody, Principal, PrincipalKind};
 use std::io;
