@@ -19,7 +19,7 @@ use pki::{
     PkiError,
 };
 use proto::{AgentJobs, Envelope, JobResultReport};
-use serde::{Deserialize, Serialize};
+pub use proto::{EnrollResponse, RenewRequest, RenewResponse};
 use std::collections::{BTreeMap, VecDeque};
 use thiserror::Error;
 
@@ -35,32 +35,16 @@ pub enum IngestError {
     BadRequest(&'static str),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct EnrollResponse {
-    pub agent_id: String,
-    pub tenant_id: String,
-    pub env: String,
-    pub cert_serial: String,
-    pub trust_bundle: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RenewRequest {
-    pub csr_pem: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RenewResponse {
-    pub agent_id: String,
-    pub tenant_id: String,
-    pub cert_serial: String,
-}
-
 #[derive(Default)]
 pub struct IngestService {
     store: EnrollmentStore,
     trust_bundle: String,
     next_serial: u64,
+    /// `tls-ca` issuer for `/enroll` + `/agent/renew` (§7.1). `None` fails
+    /// closed: enrollment endpoints refuse rather than issue nothing.
+    issuer: Option<pki::CaIssuer>,
+    /// Trust domain used in issued certs' SPIFFE SANs.
+    trust_domain: String,
     /// Dispatched-but-undelivered job envelopes per agent (§11).
     jobs: BTreeMap<String, VecDeque<Envelope>>,
     /// Results posted by agents, keyed by job_id.
@@ -83,7 +67,22 @@ impl IngestService {
             results: BTreeMap::new(),
             job_agents: BTreeMap::new(),
             dispatch_token: None,
+            issuer: None,
+            trust_domain: String::new(),
         }
+    }
+
+    /// Configure the `tls-ca` used to issue agent client certs (§7.1).
+    /// `trust_domain` is the SPIFFE trust domain, e.g. `safe-endpoint.local`.
+    pub fn set_ca(
+        &mut self,
+        ca_cert_pem: &str,
+        ca_key_pem: &str,
+        trust_domain: &str,
+    ) -> Result<(), PkiError> {
+        self.issuer = Some(pki::CaIssuer::load(ca_cert_pem, ca_key_pem)?);
+        self.trust_domain = trust_domain.to_string();
+        Ok(())
     }
 
     /// Enable the lab-only `POST /dispatch` endpoint. Pass `None` to disable.
@@ -172,15 +171,25 @@ impl IngestService {
         self.store.reset_agent(agent_id)
     }
 
-    fn alloc_serial(&mut self) -> String {
-        let s = format!("{:016x}", self.next_serial);
+    fn alloc_serial(&mut self) -> u64 {
+        let s = self.next_serial;
         self.next_serial += 1;
         s
+    }
+
+    fn issuer(&self) -> Result<&pki::CaIssuer, IngestError> {
+        self.issuer
+            .as_ref()
+            .ok_or(IngestError::BadRequest("issuer not configured"))
     }
 
     /// `/enroll` is served on a listener without client-cert auth but requires a
     /// valid one-time token. The agent_id must already be derived from the key
     /// in the CSR by the caller; we bind the issued record to that id.
+    ///
+    /// Order matters: the CSR is parsed+verified and the cert signed *before*
+    /// the token is consumed, so a malformed CSR never burns a use. The cert
+    /// is only returned if enrollment then succeeds.
     pub fn enroll(
         &mut self,
         req: &EnrollmentRequest,
@@ -189,19 +198,33 @@ impl IngestService {
         if req.agent_id.is_empty() || req.tenant_id.is_empty() || req.csr_pem.is_empty() {
             return Err(IngestError::BadRequest("missing required field"));
         }
-        let serial = self.alloc_serial();
-        let rec = self.store.enroll(req, now, serial)?;
+        let serial_num = self.alloc_serial();
+        let serial_hex = format!("{serial_num:016x}");
+        // tenant_id here equals the token's: `store.enroll` rejects mismatches.
+        let issued = {
+            let issuer = self.issuer()?;
+            issuer.issue_agent_cert(
+                &req.csr_pem,
+                &self.trust_domain,
+                &req.tenant_id,
+                &req.agent_id,
+                serial_num,
+                now,
+            )?
+        };
+        let rec = self.store.enroll(req, now, serial_hex)?;
         Ok(EnrollResponse {
             agent_id: rec.agent_id,
             tenant_id: rec.tenant_id,
             env: rec.env,
             cert_serial: rec.cert_serial,
+            cert_chain_pem: issued.cert_chain_pem,
             trust_bundle: self.trust_bundle.clone(),
         })
     }
 
     /// `/agent/renew` requires mTLS. Identity is derived only from the verified
-    /// client cert SAN.
+    /// client cert SAN; the new CSR may carry a rotated key.
     pub fn renew(
         &mut self,
         client_san_uri: Option<&str>,
@@ -219,11 +242,25 @@ impl IngestService {
         if agent.tenant_id != id.tenant_id || agent.revoked {
             return Err(IngestError::Unauthenticated);
         }
-        let serial = self.alloc_serial();
+        let serial_num = self.alloc_serial();
+        let serial_hex = format!("{serial_num:016x}");
+        let issued = {
+            let issuer = self.issuer()?;
+            issuer.issue_agent_cert(
+                &req.csr_pem,
+                &self.trust_domain,
+                &id.tenant_id,
+                &id.agent_id,
+                serial_num,
+                now_unix(),
+            )?
+        };
+        self.store.set_cert_serial(&id.agent_id, serial_hex.clone());
         Ok(RenewResponse {
             agent_id: id.agent_id,
             tenant_id: id.tenant_id,
-            cert_serial: serial,
+            cert_serial: serial_hex,
+            cert_chain_pem: issued.cert_chain_pem,
         })
     }
 
@@ -249,6 +286,13 @@ impl IngestService {
     }
 }
 
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,16 +303,25 @@ mod tests {
             token: token.to_string(),
             agent_id: agent_id.to_string(),
             tenant_id: "t1".to_string(),
-            csr_pem: "pem".to_string(),
+            csr_pem: pki::generate_client_csr(agent_id).unwrap().0,
             hostname: "h".to_string(),
             os: "linux".to_string(),
             machine_id_hash: "m".to_string(),
         }
     }
 
+    /// Service with a real in-memory tls-ca so enroll/renew can issue certs.
+    fn service_with_ca() -> IngestService {
+        let mut svc = IngestService::new("trust-bundle");
+        let (_ca, cert_pem, key_pem) = pki::CaIssuer::generate_test_ca().unwrap();
+        svc.set_ca(&cert_pem, &key_pem, "safe-endpoint.local")
+            .unwrap();
+        svc
+    }
+
     #[test]
     fn enroll_happy_path_and_single_use() {
-        let mut svc = IngestService::new("trust-bundle");
+        let mut svc = service_with_ca();
         let token = generate_token();
         svc.insert_token(EnrollmentTokenRecord::new(
             &token, "t1", "prod", 1, 1000, "admin",
@@ -277,6 +330,9 @@ mod tests {
         assert_eq!(resp.agent_id, "A1");
         assert_eq!(resp.env, "prod");
         assert_eq!(resp.trust_bundle, "trust-bundle");
+        assert!(resp.cert_chain_pem.contains("BEGIN CERTIFICATE"));
+        // Leaf + CA chain.
+        assert_eq!(resp.cert_chain_pem.matches("BEGIN CERTIFICATE").count(), 2);
 
         let err = svc.enroll(&req(&token, "A2"), 900).unwrap_err();
         assert!(matches!(
@@ -287,7 +343,7 @@ mod tests {
 
     #[test]
     fn reenroll_existing_agent_refused() {
-        let mut svc = IngestService::new("trust");
+        let mut svc = service_with_ca();
         let t1 = generate_token();
         svc.insert_token(EnrollmentTokenRecord::new(
             &t1, "t1", "prod", 1, 1000, "admin",
@@ -306,18 +362,19 @@ mod tests {
 
     #[test]
     fn renew_requires_valid_san_and_existing_agent() {
-        let mut svc = IngestService::new("trust");
+        let mut svc = service_with_ca();
         let t1 = generate_token();
         svc.insert_token(EnrollmentTokenRecord::new(
             &t1, "t1", "prod", 1, 1000, "admin",
         ));
         svc.enroll(&req(&t1, "A1"), 900).unwrap();
+        let csr = pki::generate_client_csr("A1").unwrap().0;
 
         let err = svc
             .renew(
                 None,
                 &RenewRequest {
-                    csr_pem: "pem".into(),
+                    csr_pem: csr.clone(),
                 },
             )
             .unwrap_err();
@@ -325,9 +382,9 @@ mod tests {
 
         let err = svc
             .renew(
-                Some("spiffe://example.com/tenant/t1/agent/UNKNOWN"),
+                Some("spiffe://safe-endpoint.local/tenant/t1/agent/UNKNOWN"),
                 &RenewRequest {
-                    csr_pem: "pem".into(),
+                    csr_pem: csr.clone(),
                 },
             )
             .unwrap_err();
@@ -335,13 +392,12 @@ mod tests {
 
         let ok = svc
             .renew(
-                Some("spiffe://example.com/tenant/t1/agent/A1"),
-                &RenewRequest {
-                    csr_pem: "pem".into(),
-                },
+                Some("spiffe://safe-endpoint.local/tenant/t1/agent/A1"),
+                &RenewRequest { csr_pem: csr },
             )
             .unwrap();
         assert_eq!(ok.agent_id, "A1");
+        assert!(ok.cert_chain_pem.contains("BEGIN CERTIFICATE"));
     }
 
     fn envelope_for(job_id: &str) -> proto::Envelope {
@@ -370,7 +426,7 @@ mod tests {
     }
 
     fn enrolled_service() -> IngestService {
-        let mut svc = IngestService::new("trust");
+        let mut svc = service_with_ca();
         let t = generate_token();
         svc.insert_token(EnrollmentTokenRecord::new(
             &t, "t1", "prod", 1, 1000, "admin",
@@ -427,7 +483,7 @@ mod tests {
 
     #[test]
     fn revoked_agent_cannot_authenticate() {
-        let mut svc = IngestService::new("trust");
+        let mut svc = service_with_ca();
         let t1 = generate_token();
         svc.insert_token(EnrollmentTokenRecord::new(
             &t1, "t1", "prod", 1, 1000, "admin",

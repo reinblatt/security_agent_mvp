@@ -65,6 +65,26 @@ fn find_uri_in_general_names(mut rest: &[u8]) -> Result<String, PkiError> {
     Err(PkiError::BadSan)
 }
 
+/// Extract the SubjectPublicKeyInfo TLV (tag+length+value) from a DER cert.
+/// Used to confirm a CA private key actually belongs to the CA certificate.
+pub fn spki_tlv_from_cert_der(cert_der: &[u8]) -> Result<Vec<u8>, PkiError> {
+    let (cert_value, _) = der_read_value(cert_der).ok_or(PkiError::BadSan)?;
+    let (tbs_tlv, _) = der_read_tlv(cert_value).ok_or(PkiError::BadSan)?;
+    let (tbs_value, _) = der_read_value(tbs_tlv).ok_or(PkiError::BadSan)?;
+    let mut rest = tbs_value;
+    if rest.first().copied() == Some(0xa0) {
+        let (_, after) = der_read_tlv(rest).ok_or(PkiError::BadSan)?;
+        rest = after;
+    }
+    // serialNumber, signature, issuer, validity, subject
+    for _ in 0..5 {
+        let (_, after) = der_read_tlv(rest).ok_or(PkiError::BadSan)?;
+        rest = after;
+    }
+    let (spki_tlv, _) = der_read_tlv(rest).ok_or(PkiError::BadSan)?;
+    Ok(spki_tlv.to_vec())
+}
+
 fn der_read_explicit_value(tlv: &[u8]) -> Option<&[u8]> {
     let (value, _) = der_read_value(tlv)?;
     let (inner, _) = der_read_value(value)?;

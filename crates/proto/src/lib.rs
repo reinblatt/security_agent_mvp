@@ -572,6 +572,37 @@ pub struct DispatchRequest {
     pub envelope: Envelope,
 }
 
+/// `POST /enroll` response: enrollment record plus the issued client cert
+/// chain (leaf + CA) in PEM. (The request type is `pki::EnrollmentRequest`,
+/// which is already the shared wire shape.)
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollResponse {
+    pub agent_id: String,
+    pub tenant_id: String,
+    pub env: String,
+    pub cert_serial: String,
+    pub cert_chain_pem: String,
+    pub trust_bundle: String,
+}
+
+/// `POST /agent/renew` request (mTLS): a fresh CSR, typically for the same key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewRequest {
+    pub csr_pem: String,
+}
+
+/// `POST /agent/renew` response: new cert chain under the same SPIFFE identity.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewResponse {
+    pub agent_id: String,
+    pub tenant_id: String,
+    pub cert_serial: String,
+    pub cert_chain_pem: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

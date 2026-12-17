@@ -6,7 +6,10 @@
 //! (single-use hashed tokens, agent-id derived from key, no overwrite, SAN
 //! identity format) are implemented and tested.
 
+pub mod issuer;
 pub mod san;
+
+pub use issuer::{csr_for_key, generate_client_csr, CaIssuer, IssuedCert};
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,14 @@ pub enum PkiError {
     AgentAlreadyEnrolled,
     #[error("bad san")]
     BadSan,
+    #[error("bad csr")]
+    BadCsr,
+    #[error("bad ca certificate")]
+    BadCaCert,
+    #[error("bad ca key")]
+    BadCaKey,
+    #[error("certificate issuance failed")]
+    Issuance,
 }
 
 pub fn hash_token(token: &str) -> [u8; 32] {
@@ -242,6 +253,16 @@ impl EnrollmentStore {
         };
         self.agents.insert(record.agent_id.clone(), record.clone());
         Ok(record)
+    }
+
+    /// Record the serial of a renewed client cert (§8.8). Old serials remain
+    /// valid until expiry; revocation is tracked separately.
+    pub fn set_cert_serial(&mut self, agent_id: &str, cert_serial: String) -> bool {
+        if let Some(a) = self.agents.get_mut(agent_id) {
+            a.cert_serial = cert_serial;
+            return true;
+        }
+        false
     }
 
     pub fn get_agent(&self, agent_id: &str) -> Option<&EnrollmentRecord> {

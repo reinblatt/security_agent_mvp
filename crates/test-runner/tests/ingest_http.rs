@@ -213,6 +213,13 @@ async fn enroll_then_mtls_renew_and_jobs() {
     make_client_cert(&dir, "ca", "client", &uri);
 
     let mut svc = IngestService::new("trust-bundle-pem");
+    // The openssl CA doubles as tls-ca: ingest now issues the enroll cert.
+    svc.set_ca(
+        &fs::read_to_string(dir.join("ca.pem")).unwrap(),
+        &fs::read_to_string(dir.join("ca.key")).unwrap(),
+        "example.com",
+    )
+    .unwrap();
     let token = generate_token();
     svc.insert_token(EnrollmentTokenRecord::new(
         &token,
@@ -263,11 +270,13 @@ async fn enroll_then_mtls_renew_and_jobs() {
             .with_root_certificates(roots.clone())
             .with_no_client_auth(),
     );
-    let body = format!("{{\"token\":\"{}\",\"agent_id\":\"AGENT1\",\"tenant_id\":\"tenant-a\",\"csr_pem\":\"csr\",\"hostname\":\"h\",\"os\":\"linux\",\"machine_id_hash\":\"m\"}}", token);
+    let (csr_pem, _tls_key) = pki::generate_client_csr("AGENT1").unwrap();
+    let body = format!("{{\"token\":\"{}\",\"agent_id\":\"AGENT1\",\"tenant_id\":\"tenant-a\",\"csr_pem\":{},\"hostname\":\"h\",\"os\":\"linux\",\"machine_id_hash\":\"m\"}}", token, serde_json::to_string(&csr_pem).unwrap());
     let (status, resp) = http_post(enroll_addr, noauth.clone(), "/enroll", &body).await;
     assert!(status.contains("200"), "{status} {resp}");
     assert!(resp.contains("\"agent_id\":\"AGENT1\""));
     assert!(resp.contains("\"env\":\"prod\""));
+    assert!(resp.contains("cert_chain_pem"));
 
     // mTLS renew/jobs
     let client_files = agent::transport::TransportFiles::load(
@@ -282,14 +291,11 @@ async fn enroll_then_mtls_renew_and_jobs() {
     )
     .unwrap();
     let mtls_cfg = agent::transport::build_client_config(&client_files).unwrap();
-    let (status, resp) = http_post(
-        mtls_addr,
-        mtls_cfg.clone(),
-        "/agent/renew",
-        "{\"csr_pem\":\"new\"}",
-    )
-    .await;
+    let renew_csr = pki::generate_client_csr("AGENT1").unwrap().0;
+    let renew_body = serde_json::json!({ "csr_pem": renew_csr }).to_string();
+    let (status, resp) = http_post(mtls_addr, mtls_cfg.clone(), "/agent/renew", &renew_body).await;
     assert!(status.contains("200"), "{status} {resp}");
+    assert!(resp.contains("cert_chain_pem"), "{resp}");
     let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
     assert!(status.contains("200"), "{status} {resp}");
     assert!(resp.contains("\"jobs\":[]"));

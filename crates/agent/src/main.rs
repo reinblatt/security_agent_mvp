@@ -14,11 +14,25 @@
 //!                --state-dir <dir> --ingest-addr <host:port> --server-name <dns> \
 //!                --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> \
 //!                [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]
+//!   agent enroll --key <identity.json> --ingest-addr <host:port> --server-name <dns> \
+//!                --ca <ca.pem> --tenant-id <id> --token <tok> | --token-file <file> \
+//!                --tls-key-out <key.pem> --tls-cert-out <cert.pem> \
+//!                [--pin <hex>]... [--pin-file <file>] [--hostname <h>] [--os <os>] \
+//!                [--machine-id-hash <hex>]
+//!   agent renew  --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> \
+//!                --tls-cert <client.pem> --tls-key <client.key> \
+//!                [--tls-cert-out <cert.pem>] [--agent-id <id>] \
+//!                [--pin <hex>]... [--pin-file <file>]
 //!
 //! `verify` runs the full §9.4 acceptance pipeline and writes an audit entry.
 //! `run` is the daemon: it polls `GET /agent/jobs` over mTLS, runs the same
 //! pipeline per envelope, executes accepted actions, and posts results.
+//! `enroll` performs §8 first-boot enrollment over the unauthenticated TLS
+//! listener and writes the issued client cert + key. `renew` re-keys the
+//! client cert over mTLS (§8.8).
 
+use agent::client::AgentClient;
+use agent::transport::{self, TransportFiles};
 use agent::{AgentConfig, AuditLog, Outcome, Processor, SeenSet};
 use crypto::{FileKeyStore, KeyStore};
 use proto::Envelope;
@@ -37,6 +51,8 @@ fn usage() -> ExitCode {
     eprintln!("  agent id     --key <identity.json>");
     eprintln!("  agent verify --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --env <env> --envelope <envelope.json> [--seen <file>] [--audit <file>] [--now <unix>]");
     eprintln!("  agent run    --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --state-dir <dir> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]");
+    eprintln!("  agent enroll --key <identity.json> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tenant-id <id> --token <tok> | --token-file <file> --tls-key-out <key.pem> --tls-cert-out <cert.pem> [--pin <hex>]... [--pin-file <file>] [--hostname <h>] [--os <os>] [--machine-id-hash <hex>]");
+    eprintln!("  agent renew  --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--tls-cert-out <cert.pem>] [--agent-id <id>] [--pin <hex>]... [--pin-file <file>]");
     ExitCode::from(2)
 }
 
@@ -52,6 +68,12 @@ fn main() -> ExitCode {
     };
     if cmd == "run" {
         return run_daemon(&args);
+    }
+    if cmd == "enroll" {
+        return enroll(&args);
+    }
+    if cmd == "renew" {
+        return renew(&args);
     }
     let Some(key_path) = arg_value(&args, "--key") else {
         return usage();
@@ -171,6 +193,282 @@ fn run_daemon(args: &[String]) -> ExitCode {
             eprintln!("daemon: {e}");
             ExitCode::FAILURE
         })
+}
+
+fn collect_pins(args: &[String]) -> Result<Vec<String>, ExitCode> {
+    let mut pins = all_arg_values(args, "--pin");
+    if let Some(pin_file) = arg_value(args, "--pin-file") {
+        match std::fs::read_to_string(&pin_file) {
+            Ok(contents) => pins.push(contents.trim().to_string()),
+            Err(e) => {
+                eprintln!("read pin file {pin_file}: {e}");
+                return Err(ExitCode::FAILURE);
+            }
+        }
+    }
+    if pins.is_empty() {
+        eprintln!("missing --pin or --pin-file (SPKI pins are mandatory, fail closed)");
+        return Err(ExitCode::from(2));
+    }
+    Ok(pins)
+}
+
+fn tokio_rt() -> Result<tokio::runtime::Runtime, ExitCode> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            eprintln!("tokio runtime: {e}");
+            ExitCode::FAILURE
+        })
+}
+
+/// Write a secret file with owner-only permissions (§9.4 file rules).
+fn write_secret(path: &str, contents: &str) -> Result<(), String> {
+    std::fs::write(path, contents).map_err(|e| format!("write {path}: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {path}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    hex::encode(h.finalize())
+}
+
+/// §8 first-boot enrollment: generate a TLS key + CSR, POST `/enroll` on the
+/// unauthenticated listener, persist the issued cert chain + key.
+fn enroll(args: &[String]) -> ExitCode {
+    let need = |flag: &str| -> Result<String, ExitCode> {
+        arg_value(args, flag).ok_or_else(|| {
+            eprintln!("missing {flag}");
+            usage()
+        })
+    };
+    let (
+        Ok(key_path),
+        Ok(ingest_addr),
+        Ok(server_name),
+        Ok(ca),
+        Ok(tenant_id),
+        Ok(tls_key_out),
+        Ok(tls_cert_out),
+    ) = (
+        need("--key"),
+        need("--ingest-addr"),
+        need("--server-name"),
+        need("--ca"),
+        need("--tenant-id"),
+        need("--tls-key-out"),
+        need("--tls-cert-out"),
+    )
+    else {
+        return ExitCode::from(2);
+    };
+    let (token, token_file) = match (arg_value(args, "--token"), arg_value(args, "--token-file")) {
+        (Some(t), None) => (t, None),
+        (None, Some(f)) => match std::fs::read_to_string(&f) {
+            Ok(contents) => (contents.trim().to_string(), Some(f)),
+            Err(e) => {
+                eprintln!("read token file {f}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => {
+            eprintln!("exactly one of --token / --token-file is required");
+            return usage();
+        }
+    };
+    let pins = match collect_pins(args) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+
+    let identity = match FileKeyStore::new(&key_path).load_or_create() {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("load identity: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let agent_id = agent::agent_id(&identity.public_key());
+    let (csr_pem, tls_key_pem) = match pki::generate_client_csr(&agent_id) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("generate csr: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let hostname = arg_value(args, "--hostname")
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "unknown".into());
+    let os = arg_value(args, "--os").unwrap_or_else(|| std::env::consts::OS.to_string());
+    let machine_id_hash =
+        arg_value(args, "--machine-id-hash").unwrap_or_else(|| sha256_hex(hostname.as_bytes()));
+
+    let files = match TransportFiles::load_server_only(&ca, pins, &server_name) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("transport files: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cfg = match transport::build_enroll_client_config(&files) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tls config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let client = match AgentClient::from_config(cfg, &server_name, &ingest_addr) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("client config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let req = pki::EnrollmentRequest {
+        token,
+        agent_id: agent_id.clone(),
+        tenant_id,
+        csr_pem,
+        hostname,
+        os,
+        machine_id_hash,
+    };
+    let rt = match tokio_rt() {
+        Ok(rt) => rt,
+        Err(c) => return c,
+    };
+    let resp: proto::EnrollResponse = match rt.block_on(client.post_json("/enroll", &req)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("enroll request: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if resp.agent_id != agent_id {
+        eprintln!(
+            "enroll returned agent_id {} but identity derives {}",
+            resp.agent_id, agent_id
+        );
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = write_secret(&tls_key_out, &tls_key_pem)
+        .and_then(|_| write_secret(&tls_cert_out, &resp.cert_chain_pem))
+    {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    // §8.6: the enrollment token is single-use; remove it from disk.
+    if let Some(f) = token_file {
+        let _ = std::fs::remove_file(&f);
+    }
+    println!(
+        "enrolled: {} (cert serial {})",
+        resp.agent_id, resp.cert_serial
+    );
+    println!("wrote {tls_key_out} and {tls_cert_out}");
+    ExitCode::SUCCESS
+}
+
+/// §8.8 renewal: new CSR for the existing mTLS key (or a rotated key when
+/// `--tls-key` points at the new one), POST `/agent/renew`, persist the new
+/// cert chain.
+fn renew(args: &[String]) -> ExitCode {
+    let need = |flag: &str| -> Result<String, ExitCode> {
+        arg_value(args, flag).ok_or_else(|| {
+            eprintln!("missing {flag}");
+            usage()
+        })
+    };
+    let (Ok(ingest_addr), Ok(server_name), Ok(ca), Ok(tls_cert), Ok(tls_key)) = (
+        need("--ingest-addr"),
+        need("--server-name"),
+        need("--ca"),
+        need("--tls-cert"),
+        need("--tls-key"),
+    ) else {
+        return ExitCode::from(2);
+    };
+    let pins = match collect_pins(args) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    let tls_cert_out = arg_value(args, "--tls-cert-out").unwrap_or_else(|| tls_cert.clone());
+    // Optional expected agent_id: verified against the response. The CSR CN
+    // is cosmetic — identity comes from the mTLS cert SAN server-side.
+    let agent_id = arg_value(args, "--agent-id");
+
+    let files = match TransportFiles::load(&ca, &tls_cert, &tls_key, pins, &server_name) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("transport files: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let key_pem = match std::fs::read_to_string(&tls_key) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("read {tls_key}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cn = agent_id.clone().unwrap_or_else(|| "agent".into());
+    let csr_pem = match pki::csr_for_key(&key_pem, &cn) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("csr: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let client = match AgentClient::new(&files, &ingest_addr) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("client config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = match tokio_rt() {
+        Ok(rt) => rt,
+        Err(c) => return c,
+    };
+    let resp: proto::RenewResponse =
+        match rt.block_on(client.post_json("/agent/renew", &proto::RenewRequest { csr_pem })) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("renew request: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+    if let Some(expected) = &agent_id {
+        if &resp.agent_id != expected {
+            eprintln!(
+                "renew returned agent_id {} but expected {expected}",
+                resp.agent_id
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Err(e) = write_secret(&tls_cert_out, &resp.cert_chain_pem) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "renewed: {} (cert serial {})",
+        resp.agent_id, resp.cert_serial
+    );
+    println!("wrote {tls_cert_out}");
+    ExitCode::SUCCESS
 }
 
 fn verify(args: &[String], identity: crypto::HybridSecretKey) -> ExitCode {

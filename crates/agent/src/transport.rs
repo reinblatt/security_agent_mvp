@@ -67,6 +67,28 @@ impl TransportFiles {
             server_name: server_name.into(),
         })
     }
+
+    /// Load only the server-trust material for the `/enroll` listener, which
+    /// does not require (and must not send) a client certificate (§7.3).
+    pub fn load_server_only(
+        trust_bundle_path: impl AsRef<Path>,
+        tls_spki_pins: Vec<String>,
+        server_name: impl Into<String>,
+    ) -> Result<Self, TransportConfigError> {
+        let trust_bundle_pem = std::fs::read(trust_bundle_path.as_ref())
+            .map_err(|_| TransportConfigError::MissingTrustBundle)?;
+        if trust_bundle_pem.is_empty() {
+            return Err(TransportConfigError::BadTrustBundle);
+        }
+        validate_pins(&tls_spki_pins)?;
+        Ok(Self {
+            trust_bundle_pem,
+            client_cert_pem: Vec::new(),
+            client_key_pem: Vec::new(),
+            tls_spki_pins,
+            server_name: server_name.into(),
+        })
+    }
 }
 
 pub fn validate_pins(pins: &[String]) -> Result<(), TransportConfigError> {
@@ -82,9 +104,10 @@ pub fn validate_pins(pins: &[String]) -> Result<(), TransportConfigError> {
     Ok(())
 }
 
-pub fn build_client_config(
+/// Shared pinned-verifier construction for both client flavors.
+fn pinned_verifier(
     files: &TransportFiles,
-) -> Result<Arc<ClientConfig>, TransportConfigError> {
+) -> Result<Arc<dyn ServerCertVerifier>, TransportConfigError> {
     validate_pins(&files.tls_spki_pins)?;
 
     let mut roots = rustls::RootCertStore::empty();
@@ -108,10 +131,6 @@ pub fn build_client_config(
         ));
     }
 
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider.clone()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| TransportConfigError::Tls(e.to_string()))?;
-
     let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::new(provider),
@@ -119,14 +138,30 @@ pub fn build_client_config(
     .build()
     .map_err(|e| TransportConfigError::Tls(e.to_string()))?;
 
-    let verifier = Arc::new(PinnedServerVerifier {
+    Ok(Arc::new(PinnedServerVerifier {
         inner: webpki,
         pins: files
             .tls_spki_pins
             .iter()
             .map(|p| hex::decode(p).expect("validated"))
             .collect(),
-    });
+    }))
+}
+
+fn tls13_builder(
+) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, TransportConfigError>
+{
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| TransportConfigError::Tls(e.to_string()))
+}
+
+pub fn build_client_config(
+    files: &TransportFiles,
+) -> Result<Arc<ClientConfig>, TransportConfigError> {
+    let verifier = pinned_verifier(files)?;
+    let builder = tls13_builder()?;
 
     let client_certs = pem_certs(&files.client_cert_pem);
     if client_certs.is_empty() {
@@ -139,6 +174,20 @@ pub fn build_client_config(
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(client_certs, key)
         .map_err(|e| TransportConfigError::Tls(e.to_string()))?;
+    Ok(Arc::new(config))
+}
+
+/// Client config for the `/enroll` listener: same private-root + SPKI-pin
+/// verification, but no client certificate is presented.
+pub fn build_enroll_client_config(
+    files: &TransportFiles,
+) -> Result<Arc<ClientConfig>, TransportConfigError> {
+    let verifier = pinned_verifier(files)?;
+    let builder = tls13_builder()?;
+    let config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
     Ok(Arc::new(config))
 }
 

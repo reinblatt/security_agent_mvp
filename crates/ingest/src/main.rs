@@ -12,7 +12,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
     ExitCode::from(2)
 }
 
@@ -84,6 +84,42 @@ async fn main() -> ExitCode {
         };
         service.insert_agent(record);
         eprintln!("loaded bootstrap agent from {agent_path}");
+    }
+    // tls-ca for issuing agent client certs (§7.1). All three flags together;
+    // without them enroll/renew fail closed.
+    match (
+        arg_value(&args, "--ca-cert"),
+        arg_value(&args, "--ca-key"),
+        arg_value(&args, "--trust-domain"),
+    ) {
+        (Some(cert_path), Some(key_path), Some(domain)) => {
+            let cert_pem = match std::fs::read_to_string(&cert_path) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("read ca cert {cert_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let key_pem = match std::fs::read_to_string(&key_path) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("read ca key {key_path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = service.set_ca(&cert_pem, &key_pem, &domain) {
+                eprintln!("load tls-ca: {e}");
+                return ExitCode::FAILURE;
+            }
+            eprintln!("tls-ca loaded (trust domain {domain})");
+        }
+        (None, None, None) => {
+            eprintln!("warning: no --ca-cert/--ca-key/--trust-domain; enroll/renew disabled");
+        }
+        _ => {
+            eprintln!("--ca-cert, --ca-key and --trust-domain must be given together");
+            return usage();
+        }
     }
     // Lab-only dispatch shim token. Without it POST /dispatch is disabled.
     let dispatch_token = match (

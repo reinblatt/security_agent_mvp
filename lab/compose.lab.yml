@@ -71,6 +71,9 @@ services:
        "--key", "/lab/pki/server.key",
        "--client-ca", "/lab/pki/ca.pem",
        "--trust-bundle", "/lab/trust/root.json",
+       "--ca-cert", "/lab/pki/ca.pem",
+       "--ca-key", "/lab/pki/ca.key",
+       "--trust-domain", "safe-endpoint.local",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
        "--dispatch-token-file", "/lab/ingest/dispatch-token"]
