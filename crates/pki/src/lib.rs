@@ -180,6 +180,14 @@ pub struct EnrollmentRequest {
     pub hostname: String,
     pub os: String,
     pub machine_id_hash: String,
+    /// Hex-encoded Ed25519 audit-identity public key (§13). Bound at
+    /// enrollment so ingest can verify agent-signed audit entries; the mTLS
+    /// cert key is a separate credential.
+    #[serde(default)]
+    pub identity_ed25519: String,
+    /// Hex-encoded ML-DSA-65 audit-identity public key (§13).
+    #[serde(default)]
+    pub identity_ml_dsa: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -192,6 +200,12 @@ pub struct EnrollmentRecord {
     pub machine_id_hash: String,
     pub cert_serial: String,
     pub revoked: bool,
+    /// Audit-identity public keys bound at enrollment (§13). Empty when the
+    /// agent was provisioned without them; audit upload then fails closed.
+    #[serde(default)]
+    pub identity_ed25519: String,
+    #[serde(default)]
+    pub identity_ml_dsa: String,
 }
 
 /// In-memory enrollment store enforcing §8 rules.
@@ -255,6 +269,8 @@ impl EnrollmentStore {
             machine_id_hash: req.machine_id_hash.clone(),
             cert_serial,
             revoked: false,
+            identity_ed25519: req.identity_ed25519.clone(),
+            identity_ml_dsa: req.identity_ml_dsa.clone(),
         };
         self.agents.insert(record.agent_id.clone(), record.clone());
         Ok(record)

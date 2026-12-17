@@ -21,6 +21,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod audit;
+pub use audit::{AuditEntry, AuditUpload, GENESIS_HASH as AUDIT_GENESIS_HASH};
+
 /// Envelope format version understood by this build.
 pub const ENVELOPE_VERSION: u32 = 1;
 

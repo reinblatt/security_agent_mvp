@@ -3,20 +3,18 @@
 //! Each entry stores `prev_hash` and is signed by the agent's hybrid identity key
 //! over `AUDIT_SIGNING_PREFIX || entry_hash`, where `entry_hash` is SHA-256 of
 //! the canonical entry fields (excluding the signature). Editing or deleting an
-//! entry breaks chain verification at ingest. The chain is implemented for a
-//! single agent; server-side hourly checkpoints are a separate concern.
+//! entry breaks chain verification at ingest. The wire types live in
+//! [`proto::audit`] so ingest verifies the exact same bytes; this module owns
+//! the local append-only log and full-chain verification.
 
 use crypto::{HybridPublicKey, HybridSecretKey};
-use proto::SigAlgorithm;
-use serde::{Deserialize, Serialize};
+use proto::audit::{decode_entry_sigs, encode_entry_sigs, EntrySig, GENESIS_HASH};
 use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-const AUDIT_SIGNING_PREFIX: &[u8] = b"safe-endpoint/audit/v1\n";
-
-/// `prev_hash` of the first entry in a chain.
-pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub use proto::audit::AUDIT_SIGNING_PREFIX;
+pub use proto::AuditEntry;
 
 #[derive(Debug, Error)]
 pub enum AuditError {
@@ -30,111 +28,28 @@ pub enum AuditError {
     BadEncoding(u64),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AuditEntry {
-    pub seq: u64,
-    pub prev_hash: String,
-    pub time: i64,
-    pub agent_id: String,
-    pub job_id: String,
-    pub action: String,
-    pub decision: String,
-    #[serde(default)]
-    pub reason: Option<String>,
-    pub requested_by: String,
-    #[serde(default)]
-    pub on_behalf_of: Option<String>,
-    #[serde(default)]
-    pub approvers: Vec<String>,
-    #[serde(default)]
-    pub result_digest: Option<String>,
-    /// base64 of a JSON array of `{alg,key_id,sig}` hybrid signatures.
-    pub sig: String,
-}
-
-/// Canonical fields that are hashed (everything except `sig`), in fixed order.
-#[derive(Serialize)]
-struct AuditCore<'a> {
-    seq: u64,
-    prev_hash: &'a str,
-    time: i64,
-    agent_id: &'a str,
-    job_id: &'a str,
-    action: &'a str,
-    decision: &'a str,
-    reason: &'a Option<String>,
-    requested_by: &'a str,
-    on_behalf_of: &'a Option<String>,
-    approvers: &'a Vec<String>,
-    result_digest: &'a Option<String>,
-}
-
-impl AuditEntry {
-    fn core(&self) -> AuditCore<'_> {
-        AuditCore {
-            seq: self.seq,
-            prev_hash: &self.prev_hash,
-            time: self.time,
-            agent_id: &self.agent_id,
-            job_id: &self.job_id,
-            action: &self.action,
-            decision: &self.decision,
-            reason: &self.reason,
-            requested_by: &self.requested_by,
-            on_behalf_of: &self.on_behalf_of,
-            approvers: &self.approvers,
-            result_digest: &self.result_digest,
-        }
-    }
-
-    pub fn entry_hash(&self) -> [u8; 32] {
-        let bytes =
-            serde_json::to_vec(&self.core()).expect("audit core serialization is infallible");
-        crypto::sha256(&bytes)
-    }
-
-    fn signing_message(hash: &[u8; 32]) -> Vec<u8> {
-        let mut m = Vec::with_capacity(AUDIT_SIGNING_PREFIX.len() + 32);
-        m.extend_from_slice(AUDIT_SIGNING_PREFIX);
-        m.extend_from_slice(hash);
-        m
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireSig {
-    alg: SigAlgorithm,
-    key_id: String,
-    sig: String,
-}
-
 fn encode_sigs(sigs: &[crypto::HybridSignature]) -> String {
-    let wire: Vec<WireSig> = sigs
+    let wire: Vec<EntrySig> = sigs
         .iter()
-        .map(|s| WireSig {
+        .map(|s| EntrySig {
             alg: s.alg,
             key_id: s.key_id.clone(),
-            sig: proto::b64_encode(&s.sig),
+            sig: s.sig.clone(),
         })
         .collect();
-    let bytes = serde_json::to_vec(&wire).expect("wire sig serialization is infallible");
-    proto::b64_encode(&bytes)
+    encode_entry_sigs(&wire)
 }
 
 fn decode_sigs(encoded: &str, seq: u64) -> Result<Vec<crypto::HybridSignature>, AuditError> {
-    let bytes = proto::b64_decode(encoded).map_err(|_| AuditError::BadEncoding(seq))?;
-    let wire: Vec<WireSig> =
-        serde_json::from_slice(&bytes).map_err(|_| AuditError::BadEncoding(seq))?;
-    let mut out = Vec::with_capacity(wire.len());
-    for w in wire {
-        let sig = proto::b64_decode(&w.sig).map_err(|_| AuditError::BadEncoding(seq))?;
-        out.push(crypto::HybridSignature {
+    let wire = decode_entry_sigs(encoded).map_err(|_| AuditError::BadEncoding(seq))?;
+    Ok(wire
+        .into_iter()
+        .map(|w| crypto::HybridSignature {
             alg: w.alg,
             key_id: w.key_id,
-            sig,
-        });
-    }
-    Ok(out)
+            sig: w.sig,
+        })
+        .collect())
 }
 
 /// Input to [`AuditLog::append`].
@@ -202,6 +117,25 @@ impl AuditLog {
         &self.last_hash
     }
 
+    /// Entries with `seq > after_seq`, in chain order. The log was verified at
+    /// [`AuditLog::open`] and only [`AuditLog::append`] writes to it, so the
+    /// returned tail is trusted without re-verification.
+    pub fn entries_after(&self, after_seq: u64) -> io::Result<Vec<AuditEntry>> {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = std::fs::read_to_string(&self.path)?;
+        let mut out = Vec::new();
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let entry: AuditEntry = serde_json::from_str(line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if entry.seq > after_seq {
+                out.push(entry);
+            }
+        }
+        Ok(out)
+    }
+
     /// Append one entry, signing and chaining it. Returns the stored entry.
     pub fn append(&mut self, record: AuditRecord) -> io::Result<AuditEntry> {
         let mut entry = AuditEntry {
@@ -219,8 +153,7 @@ impl AuditLog {
             result_digest: record.result_digest,
             sig: String::new(),
         };
-        let hash = entry.entry_hash();
-        let message = AuditEntry::signing_message(&hash);
+        let message = entry.signing_message();
         entry.sig = encode_sigs(&self.identity.sign(&message));
 
         // Append-only write, creating with 0600 if absent.
@@ -250,7 +183,7 @@ impl AuditLog {
             f.sync_all()?;
         }
         self.last_seq = entry.seq;
-        self.last_hash = hex::encode(hash);
+        self.last_hash = hex::encode(entry.entry_hash());
         Ok(entry)
     }
 
@@ -273,12 +206,11 @@ pub fn verify_chain(entries: &[AuditEntry], public: &HybridPublicKey) -> Result<
         if entry.prev_hash != prev {
             return Err(AuditError::ChainBroken(entry.seq));
         }
-        let hash = entry.entry_hash();
         let sigs = decode_sigs(&entry.sig, entry.seq)?;
         public
-            .verify_hybrid(&AuditEntry::signing_message(&hash), &sigs)
+            .verify_hybrid(&entry.signing_message(), &sigs)
             .map_err(|_| AuditError::BadSignature(entry.seq))?;
-        prev = hex::encode(hash);
+        prev = hex::encode(entry.entry_hash());
     }
     Ok(())
 }
@@ -344,6 +276,25 @@ mod tests {
         // Keep only the second entry: its prev_hash no longer points to genesis.
         std::fs::write(&path, lines[1].clone() + "\n").unwrap();
         assert!(AuditLog::open(&path, "AGENT", key).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entries_after_returns_tail() {
+        let dir = tempdir("tail");
+        let path = dir.join("audit.log");
+        let key = crypto::HybridSecretKey::generate();
+        let mut log = AuditLog::open(&path, "AGENT", key).unwrap();
+        log.append(rec("j1", "accepted")).unwrap();
+        log.append(rec("j2", "refused")).unwrap();
+        log.append(rec("j3", "succeeded")).unwrap();
+
+        assert!(log.entries_after(3).unwrap().is_empty());
+        let tail = log.entries_after(1).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].seq, 2);
+        assert_eq!(tail[1].seq, 3);
+        assert_eq!(tail[1].prev_hash, hex::encode(tail[0].entry_hash()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
