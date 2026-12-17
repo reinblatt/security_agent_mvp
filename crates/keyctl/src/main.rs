@@ -17,6 +17,7 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl keygen        --out <seed.json>");
     eprintln!("  keyctl pubkey        --key <seed.json>");
     eprintln!("  keyctl sign-metadata --key <seed.json> --role <role> --in <payload.json> --out <signed.json>");
+    eprintln!("  keyctl approver-add --set <approvers.signed.json> --key <approver-set.json> --attestation <attestation.cbor|json> --approver-id <id> --actions <csv> --envs <csv> --role <role> --out <signed.json>");
     ExitCode::from(2)
 }
 
@@ -101,6 +102,66 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("sign-metadata failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "approver-add" => {
+            let (
+                Some(set),
+                Some(key),
+                Some(att),
+                Some(id),
+                Some(actions),
+                Some(envs),
+                Some(role),
+                Some(out),
+            ) = (
+                arg_value(&args, "--set"),
+                arg_value(&args, "--key"),
+                arg_value(&args, "--attestation"),
+                arg_value(&args, "--approver-id"),
+                arg_value(&args, "--actions"),
+                arg_value(&args, "--envs"),
+                arg_value(&args, "--role"),
+                arg_value(&args, "--out"),
+            )
+            else {
+                return usage();
+            };
+            let parse_csv = |s: &str| {
+                s.split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+            };
+            let actions: Vec<proto::Action> = parse_csv(&actions)
+                .iter()
+                .map(|a| {
+                    proto::Action::from_name(a).unwrap_or_else(|| {
+                        eprintln!("unknown action: {a}");
+                        std::process::exit(2);
+                    })
+                })
+                .collect();
+            match keyctl::approver_add(
+                Path::new(&set),
+                Path::new(&key),
+                Path::new(&att),
+                &id,
+                actions,
+                parse_csv(&envs),
+                &role,
+                Path::new(&out),
+            ) {
+                Ok(approver) => {
+                    println!("registered approver {}", approver.approver_id);
+                    println!("{}", serde_json::to_string_pretty(&approver).unwrap());
+                    println!("wrote {out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("approver-add failed: {e}");
                     ExitCode::FAILURE
                 }
             }

@@ -60,6 +60,19 @@ pub struct ApprovalChallenge {
     pub payload_b64: String,
     pub rp_id: Option<String>,
     pub origin: Option<String>,
+    /// Registered authenticator credential IDs (base64url) the console must
+    /// pin in `allowCredentials`. Empty means unregistered/discoverable flow.
+    pub allow_credentials: Vec<AllowCredential>,
+}
+
+/// WebAuthn `PublicKeyCredentialDescriptor` for `allowCredentials`.
+#[derive(Debug, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowCredential {
+    #[serde(rename = "type")]
+    pub cred_type: String,
+    /// base64url credential ID.
+    pub id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -126,7 +139,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/jobs/{id}/challenge", get(approval_challenge))
         .route("/jobs/{id}/approve", post(approve_job))
         .route("/console/app.js", get(console_app_js))
-        .route("/console/app.css", get(console_app_css));
+        .route("/console/app.css", get(console_app_css))
+        .route("/console/webauthn", get(console_webauthn_config))
+        .route("/console/attestation", post(console_attestation));
     #[cfg(feature = "console-wasm")]
     let app = app.route("/console/console.wasm", get(console_wasm));
     app.with_state(state)
@@ -169,6 +184,56 @@ async fn console_wasm() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "application/wasm")],
         CONSOLE_WASM.to_vec(),
     )
+}
+
+/// RP configuration for the authenticator-registration ceremony (§12.5).
+async fn console_webauthn_config(
+    State(state): State<ApiState>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let (rp_id, origin) = state
+        .service
+        .webauthn_config()
+        .unwrap_or_else(|| ("localhost".into(), String::new()));
+    Ok(Json(serde_json::json!({
+        "rp_id": rp_id,
+        "origin": origin,
+        "pubkey_algs": [-7, -8],
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttestationRequest {
+    /// base64 of the raw `attestationObject` bytes from
+    /// `AuthenticatorAttestationResponse`.
+    pub attestation_object_b64: String,
+}
+
+/// Parse an attestation object and return the public credential record an
+/// admin feeds to `keyctl approver-add`. Read-only: nothing is registered
+/// here — the signed approver set remains the trust boundary (§6.3).
+async fn console_attestation(
+    State(state): State<ApiState>,
+    Json(req): Json<AttestationRequest>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let bytes = proto::b64_decode(&req.attestation_object_b64)
+        .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+    let att = crypto::parse_attestation_object(&bytes)
+        .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+    let (rp_id, _) = state
+        .service
+        .webauthn_config()
+        .unwrap_or_else(|| ("localhost".into(), String::new()));
+    let rp_id_hash = hex::encode(crypto::sha256(rp_id.as_bytes()));
+    Ok(Json(serde_json::json!({
+        "credential_id": proto::b64url_encode(&att.credential_id),
+        "alg": att.alg,
+        "public_key": proto::b64_encode(&att.public_key),
+        "rp_id_hash_hex": att.rp_id_hash_hex,
+        "rp_id_hash_ok": att.rp_id_hash_hex == rp_id_hash,
+        "rp_id": rp_id,
+        "note": "verify rp_id_hash_ok, then register via `keyctl approver-add`",
+    })))
 }
 
 fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
@@ -287,6 +352,20 @@ async fn approval_challenge(
         Some(cfg) => (Some(cfg.0), Some(cfg.1)),
         None => (None, None),
     };
+    let rec = state
+        .service
+        .get_job(&id)
+        .await?
+        .ok_or(HttpError::Api(ApiError::NotFound))?;
+    let allow_credentials = state
+        .service
+        .allow_credentials(rec.action, &rec.env)
+        .into_iter()
+        .map(|id| AllowCredential {
+            cred_type: "public-key".into(),
+            id,
+        })
+        .collect();
     Ok(Json(ApprovalChallenge {
         job_id: id,
         challenge,
@@ -294,6 +373,7 @@ async fn approval_challenge(
         payload_b64: proto::b64_encode(&body.canonical_bytes()),
         rp_id,
         origin,
+        allow_credentials,
     }))
 }
 

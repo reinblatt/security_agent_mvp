@@ -105,6 +105,7 @@ impl Fixture {
                 key_id: crypto::key_id(&approver_pub),
                 alg: "eddsa".into(),
                 public_key: proto::b64_encode(&approver_pub),
+                credential_id: None,
                 actions: vec![
                     Action::PatchHost,
                     Action::ApplyPatch,

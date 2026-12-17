@@ -4,7 +4,7 @@ use crate::nvd::{NvdSeed, PatchCatalog};
 use crate::rbac::{Grant, Permission, Rbac, RbacError};
 use crate::store::{ApiStore, AuditEvent, MemoryStore};
 use crate::vuln::{Finding, Package, PatchCandidate};
-use proto::{ActionParams, Envelope, JobBody, Principal};
+use proto::{Action, ActionParams, Envelope, JobBody, Principal};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -124,6 +124,22 @@ impl ApiService {
         self.approver_set
             .as_ref()
             .map(|s| (s.rp_id.clone(), s.origin.clone()))
+    }
+
+    /// base64url credential IDs of registered authenticators allowed to
+    /// approve `action` in `env`. The console pins these in
+    /// `allowCredentials` so the browser only offers provisioned passkeys.
+    pub fn allow_credentials(&self, action: Action, env: &str) -> Vec<String> {
+        self.approver_set
+            .as_ref()
+            .map(|s| {
+                s.approvers
+                    .iter()
+                    .filter(|a| a.may_approve(action, env))
+                    .filter_map(|a| a.credential_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Prepare the canonical JobBody and its WebAuthn challenge for a mutating
@@ -349,6 +365,10 @@ impl ApiService {
             if !approver.may_approve(rec.action, env) {
                 return Err(ApiError::Approval("approval_invalid".into()));
             }
+            // `key_id` is not covered by the authenticator signature — it is a
+            // routing/audit field. Set it authoritatively from the approver
+            // set so the agent's `key_id == approver.key_id` check passes
+            // regardless of what the client sent (§9.3).
             // RBAC: approver principal must be human and allowed
             let principal = Principal {
                 kind: proto::PrincipalKind::Human,
@@ -379,7 +399,9 @@ impl ApiService {
                 &set.origin,
             )
             .map_err(|_| ApiError::Approval("approval_invalid".into()))?;
-            verified.push(a.clone());
+            let mut verified_approval = a.clone();
+            verified_approval.key_id = approver.key_id.clone();
+            verified.push(verified_approval);
         }
         let threshold = set.threshold_for(env) as usize;
         if verified.len() < threshold {
@@ -653,6 +675,108 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ApiError::Approval(m) if m == "approval_missing"));
+    }
+
+    /// Build a valid EdDSA WebAuthn assertion for `challenge` (32 bytes).
+    fn webauthn_assertion(
+        key: &crypto::Ed25519SecretKey,
+        key_id: &str,
+        challenge: &[u8],
+        rp_id: &str,
+        origin: &str,
+    ) -> proto::Approval {
+        let mut auth = Vec::new();
+        auth.extend_from_slice(&crypto::sha256(rp_id.as_bytes()));
+        auth.push(0x05); // UP | UV
+        auth.extend_from_slice(&0u32.to_be_bytes());
+        let client = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": proto::b64url_encode(challenge),
+            "origin": origin,
+        });
+        let client_bytes = serde_json::to_vec(&client).unwrap();
+        let mut signed = auth.clone();
+        signed.extend_from_slice(&crypto::sha256(&client_bytes));
+        let sig = key.sign(&signed);
+        proto::Approval {
+            approver_id: "alice".into(),
+            key_id: key_id.into(),
+            authenticator_data: proto::b64url_encode(&auth),
+            client_data_json: proto::b64url_encode(&client_bytes),
+            signature: proto::b64url_encode(&sig),
+        }
+    }
+
+    #[tokio::test]
+    async fn approve_with_assertions_binds_registered_credential() {
+        let mut svc = ApiService::new("https://console.local", 1, 1);
+        let approver_key = crypto::Ed25519SecretKey::generate();
+        let approver_pub = approver_key.public_key().to_bytes();
+        let cred_id = "Y3JlZGVudGlhbC1pZA"; // b64url credential ID
+        svc.set_approver_set(trust::ApproverSet {
+            version: 1,
+            tenant_id: "t1".into(),
+            approvers: vec![trust::Approver {
+                approver_id: "alice".into(),
+                key_id: crypto::key_id(&approver_pub),
+                alg: "eddsa".into(),
+                public_key: proto::b64_encode(&approver_pub),
+                credential_id: Some(cred_id.into()),
+                actions: vec![Action::RestartService],
+                envs: vec!["*".into()],
+                role: "admin".into(),
+            }],
+            env_thresholds: Default::default(),
+            rp_id: "localhost".into(),
+            origin: "https://console.local".into(),
+        });
+        svc.grant(ai(), Permission::Propose(Action::RestartService))
+            .await
+            .unwrap();
+        svc.grant(human(), Permission::approve(Action::RestartService, "prod"))
+            .await
+            .unwrap();
+        let resp = svc
+            .propose(
+                "restart_service",
+                ProposeRequest {
+                    tenant_id: "t1".into(),
+                    agent_id: "a1".into(),
+                    env: "prod".into(),
+                    params: json!({"name":"nginx"}),
+                    requested_by: ai(),
+                    on_behalf_of: None,
+                },
+                100,
+            )
+            .await
+            .unwrap();
+
+        // The challenge endpoint pins the registered credential.
+        assert_eq!(
+            svc.allow_credentials(Action::RestartService, "prod"),
+            vec![cred_id.to_string()]
+        );
+        assert!(svc.allow_credentials(Action::Inventory, "prod").is_empty());
+
+        let (_body, challenge_hex) = svc.prepare_approval(&resp.job_id, 110).await.unwrap();
+        let challenge = hex::decode(&challenge_hex).unwrap();
+
+        // The console sends the browser credential ID in `key_id`; the service
+        // must normalize it to the approver-set key id the agent verifies.
+        let assertion = webauthn_assertion(
+            &approver_key,
+            cred_id,
+            &challenge,
+            "localhost",
+            "https://console.local",
+        );
+        let (_body, approvals) = svc
+            .approve_with_assertions(&resp.job_id, "prod", 120, &[assertion])
+            .await
+            .unwrap();
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].key_id, crypto::key_id(&approver_pub));
     }
 
     #[tokio::test]

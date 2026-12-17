@@ -404,6 +404,13 @@ pub struct Approver {
     pub alg: String,
     /// base64 public key (SEC1 for ES256, raw 32 bytes for EdDSA).
     pub public_key: String,
+    /// base64url WebAuthn credential ID from attestation, when this approver
+    /// is a registered authenticator. Used to pin `allowCredentials` in the
+    /// approval challenge; the cryptographic binding is the public key
+    /// (each credential has a unique key pair). Absent for lab/simulated
+    /// approvers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
     /// Actions this approver may approve.
     pub actions: Vec<Action>,
     /// Environments this approver may approve in (`*` = all).

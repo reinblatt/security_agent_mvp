@@ -39,6 +39,26 @@
     </div>
 
     <div class="card">
+      <h3 class="card-title">Authenticator registration</h3>
+      <p class="small">Registers this device's passkey as an approver authenticator. The attestation is <strong>not</strong> trusted automatically — an admin reviews the parsed credential and signs it into the approver set with <code>keyctl approver-add</code>.</p>
+      <div class="row">
+        <div>
+          <label for="regApproverId">Approver ID</label>
+          <input id="regApproverId" class="approver" placeholder="e.g. bob" />
+        </div>
+        <div>
+          <label for="regUserName">Display name</label>
+          <input id="regUserName" class="approver" placeholder="e.g. Bob (security)" />
+        </div>
+        <div>
+          <button id="register">Register passkey</button>
+          <button id="downloadAttestation" disabled>Download attestation.json</button>
+        </div>
+      </div>
+      <pre id="registration">No registration attempted.</pre>
+    </div>
+
+    <div class="card">
       <h3 class="card-title">Approval challenge</h3>
       <pre id="challenge">No challenge loaded.</pre>
     </div>

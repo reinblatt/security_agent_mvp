@@ -37,13 +37,11 @@ fn cbor_value(bytes: &[u8]) -> Result<Value, CryptoError> {
 }
 
 fn map_get<'a>(map: &'a [(Value, Value)], key: &Value) -> Option<&'a Value> {
-    map.iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
+    map.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-fn int_key(n: i128) -> Value {
-    Value::Integer(ciborium::value::Integer::try_from(n).unwrap_or_default())
+fn int_key(n: i64) -> Value {
+    Value::Integer(ciborium::value::Integer::from(n))
 }
 
 fn as_int(v: &Value) -> Option<i128> {
@@ -179,7 +177,12 @@ mod tests {
     }
 
     fn cose_eddsa(key: &[u8; 32]) -> Value {
-        map(vec![(int(1), int(1)), (int(3), int(-8)), (int(-1), int(6)), (int(-2), bytes(key))])
+        map(vec![
+            (int(1), int(1)),
+            (int(3), int(-8)),
+            (int(-1), int(6)),
+            (int(-2), bytes(key)),
+        ])
     }
 
     fn auth_data(cose: &Value, cred_id: &[u8]) -> Vec<u8> {

@@ -28,6 +28,16 @@ function bytesToB64url(buf) {
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+function bytesToB64(buf) {
+  const bytes = new Uint8Array(buf); let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+function b64urlToBytes(s) {
+  const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+  return b64ToBytes(b64 + pad);
+}
 function hexToBytes(s) {
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
@@ -145,7 +155,12 @@ async function approve() {
       rpId: ch.rp_id || undefined,
       userVerification: 'required',
       timeout: 60000,
-      allowCredentials: [] // discoverable credential for rp; production pins allowCredentials
+      // Pin registered authenticators when the approver set provides them;
+      // an empty list means discoverable/unregistered flow.
+      allowCredentials: (ch.allow_credentials || []).map(c => ({
+        type: 'public-key',
+        id: b64urlToBytes(c.id)
+      }))
     };
     const cred = await navigator.credentials.get({ publicKey });
     if (!cred) throw new Error('no credential returned');
@@ -173,6 +188,92 @@ async function approve() {
   }
 }
 
+// --- authenticator registration (§12.5) ------------------------------------
+//
+// `navigator.credentials.create()` produces an attestationObject containing
+// the new credential's public key. We POST it to the API for parsing, then
+// hand the raw object to the admin, who signs it into the approver set with
+// `keyctl approver-add`. Nothing here grants approval rights by itself.
+
+const regEl = document.getElementById('registration');
+let lastAttestationB64 = null;
+
+function randomBytes(n) {
+  const b = new Uint8Array(n);
+  crypto.getRandomValues(b);
+  return b;
+}
+
+document.getElementById('downloadAttestation').onclick = () => {
+  if (!lastAttestationB64) return;
+  const blob = new Blob(
+    [JSON.stringify({ attestation_object_b64: lastAttestationB64 }, null, 2)],
+    { type: 'application/json' }
+  );
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'attestation.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+async function register() {
+  const approverId = (document.getElementById('regApproverId').value || '').trim();
+  const userName = (document.getElementById('regUserName').value || approverId).trim();
+  if (!approverId) { regEl.textContent = 'Approver ID is required.'; return; }
+  if (!window.PublicKeyCredential) {
+    regEl.textContent = 'WebAuthn not available in this browser/context.';
+    return;
+  }
+  try {
+    regEl.textContent = 'Loading RP config...';
+    const cfg = await fetch('/console/webauthn').then(r => r.json());
+    const algs = (cfg.pubkey_algs && cfg.pubkey_algs.length ? cfg.pubkey_algs : [-7, -8]);
+    const publicKey = {
+      challenge: randomBytes(32),
+      rp: { id: cfg.rp_id || undefined, name: 'Safe Endpoint' },
+      user: {
+        id: randomBytes(16),
+        name: userName,
+        displayName: userName
+      },
+      pubKeyCredParams: algs.map(a => ({ type: 'public-key', alg: a })),
+      authenticatorSelection: {
+        residentKey: 'required',
+        userVerification: 'required',
+        requireResidentKey: true
+      },
+      attestation: 'none',
+      timeout: 60000
+    };
+    regEl.textContent = 'Follow the browser prompt to create a passkey...';
+    const cred = await navigator.credentials.create({ publicKey });
+    if (!cred) throw new Error('no credential returned');
+    const attestationObject = cred.response.attestationObject;
+    lastAttestationB64 = bytesToB64(attestationObject);
+    document.getElementById('downloadAttestation').disabled = false;
+
+    regEl.textContent = 'Parsing attestation...';
+    const r = await fetch('/console/attestation', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ attestation_object_b64: lastAttestationB64 })
+    });
+    const parsed = await r.json();
+    if (!r.ok) { regEl.textContent = JSON.stringify(parsed, null, 2); return; }
+    parsed.approver_id = approverId;
+    parsed.actions_hint = 'restart_service,apply_patch,... (set via keyctl approver-add --actions)';
+    regEl.textContent = JSON.stringify(parsed, null, 2) +
+      '\n\nDownload attestation.json, then run:\n' +
+      '  keyctl approver-add --set approvers.signed.json --key keys/approver-set.json ' +
+      '--attestation attestation.json --approver-id ' + approverId +
+      ' --actions <csv> --envs <csv> --role <role> --out approvers.signed.json';
+  } catch (e) {
+    regEl.textContent = String(e && e.message ? e.message : e);
+  }
+}
+
 document.getElementById('load').onclick = () => loadJob().catch(e => setStatus(String(e), 'bad'));
 document.getElementById('approve').onclick = () => approve();
+document.getElementById('register').onclick = () => register();
 if (jobIdEl.value) loadJob().catch(e => setStatus(String(e), 'bad'));

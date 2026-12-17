@@ -183,6 +183,7 @@ pub fn lab_init(dir: &Path) -> Result<LabLayout, KeyctlError> {
             key_id: crypto::key_id(&approver_public),
             alg: "eddsa".into(),
             public_key: proto::b64_encode(&approver_public),
+            credential_id: None,
             actions: vec![
                 Action::PatchHost,
                 Action::ApplyPatch,
@@ -211,6 +212,84 @@ pub fn lab_init(dir: &Path) -> Result<LabLayout, KeyctlError> {
     })
 }
 
+/// Register a WebAuthn authenticator into a signed approver set (§12.5).
+///
+/// Parses the `attestationObject` produced by `navigator.credentials.create()`,
+/// checks its `rpIdHash` against the set's configured `rp_id`, appends the
+/// resulting [`Approver`] (credential-bound), bumps the set version, and
+/// re-signs with the approver-set role key. The caller is responsible for
+/// verifying the input `set_path` signature out-of-band before deploying the
+/// output — this tool performs the offline ceremony, it does not authorize it.
+#[allow(clippy::too_many_arguments)]
+pub fn approver_add(
+    set_path: &Path,
+    key_path: &Path,
+    attestation_path: &Path,
+    approver_id: &str,
+    actions: Vec<Action>,
+    envs: Vec<String>,
+    role: &str,
+    out: &Path,
+) -> Result<Approver, KeyctlError> {
+    let mut raw = std::fs::read(attestation_path)?;
+    // Accept either the raw CBOR attestationObject or a JSON wrapper
+    // {"attestation_object_b64": "..."} as produced by console tooling.
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) {
+        if let Some(s) = v.get("attestation_object_b64").and_then(|x| x.as_str()) {
+            raw = proto::b64_decode(s).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+        }
+    }
+    let att =
+        crypto::parse_attestation_object(&raw).map_err(|e| KeyctlError::Crypto(e.to_string()))?;
+
+    let signed: SignedMetadata = serde_json::from_slice(&std::fs::read(set_path)?)
+        .map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let mut set: ApproverSet = signed
+        .parse()
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+
+    // The attestation must have been created for this approver set's RP ID.
+    let expected = hex::encode(crypto::sha256(set.rp_id.as_bytes()));
+    if att.rp_id_hash_hex != expected {
+        return Err(KeyctlError::Crypto(format!(
+            "attestation rpIdHash {} does not match rp_id {}",
+            att.rp_id_hash_hex, set.rp_id
+        )));
+    }
+    if set.approvers.iter().any(|a| a.approver_id == approver_id) {
+        return Err(KeyctlError::Crypto(format!(
+            "approver_id {approver_id} already exists"
+        )));
+    }
+    let credential_id = proto::b64url_encode(&att.credential_id);
+    if set
+        .approvers
+        .iter()
+        .any(|a| a.credential_id.as_deref() == Some(credential_id.as_str()))
+    {
+        return Err(KeyctlError::Crypto("credential already registered".into()));
+    }
+
+    let approver = Approver {
+        approver_id: approver_id.to_string(),
+        key_id: crypto::key_id(&att.public_key),
+        alg: att.alg,
+        public_key: proto::b64_encode(&att.public_key),
+        credential_id: Some(credential_id),
+        actions,
+        envs,
+        role: role.to_string(),
+    };
+    set.approvers.push(approver.clone());
+    set.version += 1;
+
+    let key = load_key(key_path)?;
+    let resigned = SignedMetadata::sign(&set, ROLE_APPROVER_SET, &[key])
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    write_json(out, &resigned)?;
+    Ok(approver)
+}
+
 /// Sign an arbitrary JSON payload as `role` with a hybrid key file.
 pub fn sign_metadata(
     key_path: &Path,
@@ -233,4 +312,119 @@ pub fn public_json(public: &HybridPublicKey) -> serde_json::Value {
         "ed25519_key_id": public.ed25519.key_id(),
         "ml_dsa_key_id": public.ml_dsa.key_id(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ciborium::value::{Integer, Value};
+
+    fn int(n: i128) -> Value {
+        Value::Integer(Integer::try_from(n).unwrap())
+    }
+    fn bytes(b: &[u8]) -> Value {
+        Value::Bytes(b.to_vec())
+    }
+    fn text(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+    fn map(entries: Vec<(Value, Value)>) -> Value {
+        Value::Map(entries)
+    }
+
+    /// Build an EdDSA attestationObject for `rp_id` with `credential_id`.
+    fn eddsa_attestation(rp_id: &str, credential_id: &[u8], key: &[u8; 32]) -> Vec<u8> {
+        let cose = map(vec![
+            (int(1), int(1)),
+            (int(3), int(-8)),
+            (int(-1), int(6)),
+            (int(-2), bytes(key)),
+        ]);
+        let mut cose_bytes = Vec::new();
+        ciborium::into_writer(&cose, &mut cose_bytes).unwrap();
+        let mut auth = Vec::new();
+        auth.extend_from_slice(&crypto::sha256(rp_id.as_bytes()));
+        auth.push(0x45);
+        auth.extend_from_slice(&0u32.to_be_bytes());
+        auth.extend_from_slice(&[0u8; 16]);
+        auth.extend_from_slice(&(credential_id.len() as u16).to_be_bytes());
+        auth.extend_from_slice(credential_id);
+        auth.extend_from_slice(&cose_bytes);
+        let obj = map(vec![
+            (text("fmt"), text("none")),
+            (text("attStmt"), map(vec![])),
+            (text("authData"), bytes(&auth)),
+        ]);
+        let mut out = Vec::new();
+        ciborium::into_writer(&obj, &mut out).unwrap();
+        out
+    }
+
+    fn tempdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("keyctl-test-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn approver_add_registers_attested_credential() {
+        let dir = tempdir("approver-add");
+        let layout = lab_init(&dir).unwrap();
+        let approver_key = crypto::Ed25519SecretKey::generate();
+        let att = eddsa_attestation(
+            "localhost",
+            b"new-credential",
+            &approver_key.public_key().to_bytes(),
+        );
+        let att_path = dir.join("attestation.cbor");
+        std::fs::write(&att_path, &att).unwrap();
+        let out = dir.join("approvers-v2.signed.json");
+
+        let added = approver_add(
+            &layout.approvers,
+            &layout.keys_dir.join("approver-set.json"),
+            &att_path,
+            "bob",
+            vec![Action::RestartService],
+            vec!["prod".into()],
+            "security",
+            &out,
+        )
+        .unwrap();
+        assert_eq!(added.approver_id, "bob");
+        assert_eq!(added.alg, "eddsa");
+        assert!(added.credential_id.is_some());
+
+        // The output is a valid signed ApproverSet containing both approvers.
+        let signed: SignedMetadata = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let set: ApproverSet = signed.parse().unwrap();
+        assert_eq!(set.approvers.len(), 2);
+        assert_eq!(set.version, 2);
+        assert!(set.approver("bob").is_some());
+        assert!(set.approver("alice").is_some());
+
+        // Wrong RP ID is rejected.
+        let bad = eddsa_attestation(
+            "evil.example",
+            b"other-cred",
+            &approver_key.public_key().to_bytes(),
+        );
+        let bad_path = dir.join("bad.cbor");
+        std::fs::write(&bad_path, &bad).unwrap();
+        let err = approver_add(
+            &layout.approvers,
+            &layout.keys_dir.join("approver-set.json"),
+            &bad_path,
+            "carol",
+            vec![Action::RestartService],
+            vec!["prod".into()],
+            "security",
+            &dir.join("bad-out.json"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("rpIdHash"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
