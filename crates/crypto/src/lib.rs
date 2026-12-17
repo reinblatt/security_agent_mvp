@@ -7,6 +7,8 @@
 //!
 //! v1 signing is hybrid **Ed25519 + ML-DSA-65**; both must verify (§6.1).
 
+pub mod attestation;
+
 use ed25519_dalek::{
     Signature as Ed25519Signature, Signer as EdSigner, SigningKey as Ed25519SigningKey,
     Verifier as EdVerifier, VerifyingKey as Ed25519VerifyingKey,
@@ -44,6 +46,8 @@ pub enum CryptoError {
     #[error("keystore error: {0}")]
     Keystore(String),
 }
+
+pub use attestation::{parse_attestation_object, AttestedCredential};
 
 /// SHA-256 digest.
 pub fn sha256(data: &[u8]) -> [u8; 32] {

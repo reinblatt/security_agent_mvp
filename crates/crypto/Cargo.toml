@@ -16,6 +16,7 @@ rand.workspace = true
 ed25519-dalek.workspace = true
 ml-dsa.workspace = true
 p256.workspace = true
+ciborium.workspace = true
 
 [features]
 default = []

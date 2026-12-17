@@ -64,6 +64,7 @@ tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "net", "i
 tokio-rustls = "0.26.6"
 rcgen = { version = "0.14.7", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 x509-parser = "0.18.1"
+ciborium = "0.2"
 time = "0.3.36"
 
 # Planned (not yet used by implemented phases)
