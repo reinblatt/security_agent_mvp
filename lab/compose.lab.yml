@@ -95,7 +95,10 @@ services:
       - ./mirror:/usr/share/nginx/html:ro
 
   agent-ubuntu-staging:
-    image: safe-endpoint-lab:local
+    image: safe-endpoint-agent-ubuntu:local
+    build:
+      context: ..
+      dockerfile: lab/images/ubuntu2404/Dockerfile
     depends_on:
       init:
         condition: service_completed_successfully
@@ -180,7 +183,10 @@ services:
           --poll-secs 2
 
   agent-ubuntu-prod:
-    image: safe-endpoint-lab:local
+    image: safe-endpoint-agent-ubuntu:local
+    build:
+      context: ..
+      dockerfile: lab/images/ubuntu2404/Dockerfile
     depends_on:
       init:
         condition: service_completed_successfully
@@ -194,7 +200,10 @@ services:
     command: ["sleep", "infinity"]
 
   agent-debian:
-    image: safe-endpoint-lab:local
+    image: safe-endpoint-agent-debian:local
+    build:
+      context: ..
+      dockerfile: lab/images/debian12/Dockerfile
     depends_on:
       init:
         condition: service_completed_successfully
@@ -208,7 +217,10 @@ services:
     command: ["sleep", "infinity"]
 
   agent-rocky:
-    image: safe-endpoint-lab:local
+    image: safe-endpoint-agent-rocky:local
+    build:
+      context: ..
+      dockerfile: lab/images/rocky9/Dockerfile
     depends_on:
       init:
         condition: service_completed_successfully

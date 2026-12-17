@@ -170,6 +170,11 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   private-CA TLS, wrong-CA rejection, mTLS client enforcement, SPIFFE enrollment,
   single-use enrollment, forged-envelope refusal, API tools, and signer/API
   health checks.
+- `lab/scripts/run-phase3.ps1` builds Debian, Ubuntu, and Rocky action hosts and
+  runs bounded apt/dnf inventory and update-plan checks.
+- Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
+  inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
+  remain VM-gated.
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;
