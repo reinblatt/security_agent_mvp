@@ -314,3 +314,53 @@ async fn mtls_server_rejects_client_without_cert() {
     server.await.unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn mtls_server_rejects_tls12_only_client() {
+    if skip_without_openssl() {
+        return;
+    }
+    let dir = env_temp_dir("mtls-tls12");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    make_ca(&dir, "ca", "test-ca");
+    make_server_cert(&dir, "ca", "server", "localhost");
+
+    let server_files = ServerTlsFiles::load(
+        dir.join("server.pem"),
+        dir.join("server.key"),
+        dir.join("ca.pem"),
+    )
+    .unwrap();
+    let server_cfg = build_mtls_server_config(&server_files).unwrap();
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        assert!(acceptor.accept(stream).await.is_err());
+    });
+
+    let mut roots = rustls::RootCertStore::empty();
+    let ca_pem = fs::read(dir.join("ca.pem")).unwrap();
+    for cert in rustls_pemfile::certs(&mut &ca_pem[..]) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(cfg));
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost").unwrap().to_owned();
+    let res = connector.connect(server_name, stream).await;
+    assert!(res.is_err());
+    server.await.unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn env_temp_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{name}-{}", std::process::id()))
+}

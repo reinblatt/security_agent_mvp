@@ -14,8 +14,7 @@ use crate::{b64_decode, b64_encode, SigAlgorithm};
 pub const AUDIT_SIGNING_PREFIX: &[u8] = b"safe-endpoint/audit/v1\n";
 
 /// `prev_hash` of the first entry in a chain.
-pub const GENESIS_HASH: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Maximum entries accepted in one `POST /agent/audit` upload.
 pub const MAX_AUDIT_BATCH: usize = 512;
@@ -126,12 +125,12 @@ pub fn encode_entry_sigs(sigs: &[EntrySig]) -> String {
 }
 
 /// Decode an [`AuditEntry::sig`] payload back into raw signatures.
-pub fn decode_entry_sigs(encoded: &str) -> Result<Vec<EntrySig>, ()> {
-    let bytes = b64_decode(encoded).map_err(|_| ())?;
-    let wire: Vec<WireSig> = serde_json::from_slice(&bytes).map_err(|_| ())?;
+pub fn decode_entry_sigs(encoded: &str) -> Result<Vec<EntrySig>, &'static str> {
+    let bytes = b64_decode(encoded).map_err(|_| "base64")?;
+    let wire: Vec<WireSig> = serde_json::from_slice(&bytes).map_err(|_| "json")?;
     let mut out = Vec::with_capacity(wire.len());
     for w in wire {
-        let sig = b64_decode(&w.sig).map_err(|_| ())?;
+        let sig = b64_decode(&w.sig).map_err(|_| "base64")?;
         out.push(EntrySig {
             alg: w.alg,
             key_id: w.key_id,
