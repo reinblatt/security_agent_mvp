@@ -1,17 +1,46 @@
+param(
+    [switch]$Up,
+    [switch]$SnapshotSmoke
+)
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location (Join-Path $root "lab/vm")
 
 $vagrant = Get-Command vagrant -ErrorAction SilentlyContinue
-if (-not $vagrant) {
+$vagrantExe = if ($vagrant) { $vagrant.Source } elseif (Test-Path "$env:ProgramFiles\Vagrant\bin\vagrant.exe") {
+    "$env:ProgramFiles\Vagrant\bin\vagrant.exe"
+} else {
+    $null
+}
+if (-not $vagrantExe) {
     Write-Error "VM acceptance blocked: Vagrant is not installed. Install Vagrant plus VirtualBox or elevated Hyper-V, then rerun."
     exit 2
 }
 
 Write-Host "[vm] validating VM acceptance topology"
-& vagrant validate
+& $vagrantExe validate
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "[vm] VM acceptance bootstrap is ready; snapshot/reboot/rollback checks require host-specific acceptance tooling"
-& vagrant status
+if ($Up) {
+    Write-Host "[vm] booting Ubuntu 24.04 acceptance host"
+    & $vagrantExe up ubuntu2404 --provider=virtualbox
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+if ($SnapshotSmoke) {
+    $snapshot = "vm-acceptance-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+    Write-Host "[vm] snapshot smoke: $snapshot"
+    & $vagrantExe snapshot save ubuntu2404 $snapshot
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $vagrantExe ssh ubuntu2404 -c 'sudo touch /var/lib/safe-endpoint-vm-marker'
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $vagrantExe snapshot restore ubuntu2404 $snapshot
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $vagrantExe ssh ubuntu2404 -c 'test ! -e /var/lib/safe-endpoint-vm-marker'
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[vm] snapshot restore removed VM marker"
+}
+
+Write-Host "[vm] VM acceptance bootstrap status"
+& $vagrantExe status
 exit $LASTEXITCODE

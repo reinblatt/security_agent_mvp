@@ -174,13 +174,14 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   runs bounded apt/dnf inventory and update-plan checks.
 - `lab/vm/Vagrantfile` defines Ubuntu 24.04, Debian 12, and Rocky 9 VM acceptance
   hosts, with VirtualBox and Hyper-V providers. `lab/scripts/run-vm-acceptance.ps1`
-  explicitly requires Vagrant and reports when VM acceptance cannot run.
+  validates the topology and supports Ubuntu boot plus snapshot-smoke acceptance.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
   inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
   remain VM-gated.
-- VM acceptance is currently blocked on this workstation because Vagrant is not
-  installed and Hyper-V inspection requires elevation. Container-only checks
-  must not be reported as VM snapshot/reboot/rollback acceptance.
+- Ubuntu 24.04 VM bootstrap is verified on this workstation with Vagrant 2.4.9
+  and VirtualBox 7.2.24: the box boots, provisions, and a snapshot restore
+  removes a marker written after baseline. Debian 12 and Rocky 9 VM acceptance,
+  package rollback, reboot, and SELinux checks remain to be run.
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;

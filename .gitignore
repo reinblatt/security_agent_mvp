@@ -1,3 +1,4 @@
 /target
 **/*.rs.bk
 crates/console/console.wasm
+lab/vm/.vagrant/
