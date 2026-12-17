@@ -1,0 +1,178 @@
+// Safe Endpoint approval console (§12.5).
+//
+// The passkey signs SHA-256("safe-endpoint/approve/v1\n" || payload_bytes)
+// where payload_bytes are the *canonical* JobBody bytes returned by the API
+// as `payload_b64`. We never re-serialize the job body in JS — the decoded
+// view comes from the console WASM module run over those exact bytes.
+
+const jobEl = document.getElementById('job');
+const challengeEl = document.getElementById('challenge');
+const statusEl = document.getElementById('status');
+const jobIdEl = document.getElementById('jobId');
+const envEl = document.getElementById('env');
+
+const params = new URLSearchParams(location.search);
+const pathMatch = location.pathname.match(/^\/jobs\/([^/]+)$/);
+jobIdEl.value = params.get('id') || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
+
+function setStatus(msg, cls = '') { statusEl.className = 'small ' + cls; statusEl.textContent = msg; }
+
+function b64ToBytes(s) {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64url(buf) {
+  const bytes = new Uint8Array(buf); let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function hexToBytes(s) {
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+  return out;
+}
+function hex(bytes) { return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(''); }
+
+// --- console WASM (plain WebAssembly ABI, no wasm-bindgen) -----------------
+
+let wasm = null;
+async function loadWasm() {
+  if (wasm) return wasm;
+  const bytes = await fetch('/console/console.wasm').then(r => {
+    if (!r.ok) throw new Error(`console.wasm: HTTP ${r.status}`);
+    return r.arrayBuffer();
+  });
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  wasm = instance.exports;
+  return wasm;
+}
+
+function wasmDecode(canonicalBytes) {
+  const ex = wasm;
+  const mem = () => new Uint8Array(ex.memory.buffer);
+  const inPtr = ex.se_alloc(canonicalBytes.length);
+  if (!inPtr) throw new Error('wasm alloc failed');
+  mem().set(canonicalBytes, inPtr);
+  const outLenPtr = ex.se_alloc(4); // usize is 4 bytes on wasm32
+  const outPtr = ex.se_decode_job_body(inPtr, canonicalBytes.length, outLenPtr);
+  // Read the length byte-wise — wasm u8 allocations have no alignment guarantee.
+  const lenBytes = mem().slice(outLenPtr, outLenPtr + 4);
+  const outLen = new DataView(lenBytes.buffer).getUint32(0, true);
+  ex.se_free(inPtr, canonicalBytes.length);
+  ex.se_free(outLenPtr, 4);
+  if (!outPtr) throw new Error('wasm decode failed (invalid job body)');
+  const bytes = mem().slice(outPtr, outPtr + outLen);
+  ex.se_free(outPtr, outLen);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+// Decode the exact canonical payload bytes into the ApprovalView the
+// approver sees. Falls back to the server-provided job_body object only if
+// the WASM module is unavailable (dev without a wasm build).
+async function decodePayload(payloadB64, fallbackBody) {
+  try {
+    await loadWasm();
+    return wasmDecode(b64ToBytes(payloadB64));
+  } catch (e) {
+    setStatus(`WASM decode unavailable (${e.message}); showing server view`, 'warn');
+    return fallbackBody;
+  }
+}
+
+async function sha256(bytes) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+async function loadJob() {
+  const id = jobIdEl.value.trim();
+  if (!id) { setStatus('Missing job id', 'bad'); return; }
+  setStatus('Loading job...');
+  const r = await fetch(`/jobs/${encodeURIComponent(id)}/view`);
+  const j = await r.json();
+  if (!r.ok) { jobEl.textContent = JSON.stringify(j, null, 2); setStatus('Failed to load job', 'bad'); return; }
+  if (j.payload_b64) {
+    const view = await decodePayload(j.payload_b64, j.job_body);
+    jobEl.textContent = JSON.stringify(view, null, 2);
+  } else {
+    jobEl.textContent = JSON.stringify(j, null, 2);
+  }
+  setStatus(`Loaded job ${id} (${j.state || 'unknown'})`);
+  return j;
+}
+
+async function loadChallenge() {
+  const id = jobIdEl.value.trim();
+  const env = envEl.value.trim() || 'prod';
+  const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge?env=${encodeURIComponent(env)}`);
+  const j = await r.json();
+  if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'challenge failed'); }
+  challengeEl.textContent = JSON.stringify({ ...j, job_body: '[decoded by console wasm]' }, null, 2);
+  return j;
+}
+
+async function approve() {
+  const id = jobIdEl.value.trim();
+  const env = envEl.value.trim() || 'prod';
+  if (!id) { setStatus('Missing job id', 'bad'); return; }
+  try {
+    setStatus('Loading challenge...');
+    const ch = await loadChallenge();
+
+    // Decode the exact canonical bytes the passkey will authorize and show
+    // the approver precisely that (§12.5).
+    const payloadBytes = b64ToBytes(ch.payload_b64);
+    const view = await decodePayload(ch.payload_b64, ch.job_body);
+    jobEl.textContent = JSON.stringify(view, null, 2);
+
+    // Client-side check: recompute the challenge over the exact payload bytes.
+    const prefix = new TextEncoder().encode('safe-endpoint/approve/v1\n');
+    const msg = new Uint8Array(prefix.length + payloadBytes.length);
+    msg.set(prefix, 0); msg.set(payloadBytes, prefix.length);
+    const computed = hex(await sha256(msg));
+    if (computed !== ch.challenge) {
+      throw new Error(`challenge mismatch (client recomputed ${computed})`);
+    }
+
+    if (!window.PublicKeyCredential) {
+      throw new Error('WebAuthn not available in this browser/context. Use a secure context and a configured platform/security key.');
+    }
+
+    setStatus('Requesting passkey assertion...');
+    const publicKey = {
+      challenge: hexToBytes(ch.challenge),
+      rpId: ch.rp_id || undefined,
+      userVerification: 'required',
+      timeout: 60000,
+      allowCredentials: [] // discoverable credential for rp; production pins allowCredentials
+    };
+    const cred = await navigator.credentials.get({ publicKey });
+    if (!cred) throw new Error('no credential returned');
+    const response = cred.response;
+    const approval = {
+      approver_id: (document.getElementById('approverId').value || 'alice').trim(),
+      key_id: cred.id,
+      authenticator_data: bytesToB64url(response.authenticatorData),
+      client_data_json: bytesToB64url(response.clientDataJSON),
+      signature: bytesToB64url(response.signature)
+    };
+
+    setStatus('Submitting approval...');
+    const r = await fetch(`/jobs/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ env, assertions: [approval] })
+    });
+    const j = await r.json();
+    if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'approval failed'); }
+    jobEl.textContent = JSON.stringify(j, null, 2);
+    setStatus('Approved and signed. Envelope is ready for agent dispatch.', 'ok');
+  } catch (e) {
+    setStatus(String(e && e.message ? e.message : e), 'bad');
+  }
+}
+
+document.getElementById('load').onclick = () => loadJob().catch(e => setStatus(String(e), 'bad'));
+document.getElementById('approve').onclick = () => approve();
+if (jobIdEl.value) loadJob().catch(e => setStatus(String(e), 'bad'));

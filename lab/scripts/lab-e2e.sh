@@ -70,6 +70,38 @@ RC=$?
 set -e
 grep -q "refused" "$TMP/out.txt" && pass "forged/unsigned envelope refused by agent (rc=$RC)" || { cat "$TMP/out.txt"; fail "agent did not refuse forged envelope"; }
 
+echo "[e2e] agent-enroll: real §8 enrollment produced a working client cert"
+# The agent-enroll service runs `agent enroll` then `agent run`; its state
+# lives on the enrollstate volume (mounted read-only here). Wait for the
+# issued cert to appear, then prove it authenticates over mTLS.
+ENROLL_STATE=/enrollstate
+for i in $(seq 1 60); do
+  [ -f "$ENROLL_STATE/client.pem" ] && [ -f "$ENROLL_STATE/identity.json" ] && break
+  sleep 1
+done
+[ -f "$ENROLL_STATE/client.pem" ] || fail "agent-enroll did not produce a client cert"
+ENROLL_AGENT_ID=$(agent id --key "$ENROLL_STATE/identity.json" | sed -n 's/^agent_id: //p')
+[ -n "$ENROLL_AGENT_ID" ] || fail "could not derive enrolled agent_id"
+# The issued cert's only SAN must be the SPIFFE URI for this agent.
+openssl x509 -in "$ENROLL_STATE/client.pem" -noout -text 2>/dev/null | grep -q "URI:spiffe://safe-endpoint.local/tenant/tenant-a/agent/${ENROLL_AGENT_ID}" \
+  && pass "enrolled cert carries correct SPIFFE SAN ($ENROLL_AGENT_ID)" \
+  || fail "enrolled cert SAN mismatch"
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' && pass "enrolled agent cert accepted over mTLS" || { echo "$HTTP"; fail "enrolled agent cert rejected by mtls endpoint"; }
+# The plaintext enrollment token must have been single-use: a second enroll
+# with the same token must fail. A real CSR is required — issuance happens
+# before the token is consumed, so a bad CSR would fail for the wrong reason.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout "$TMP/re.key" -subj "/CN=re-enroll" -out "$TMP/re.csr" >/dev/null 2>&1
+CSR_PEM=$(cat "$TMP/re.csr")
+set +e
+ENROLL_RC=$(jq -n --arg tok "$(cat "$LAB/ingest/enroll-agent-token")" --arg aid "${ENROLL_AGENT_ID}X" --arg csr "$CSR_PEM" \
+  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m"}' \
+  | curl -s -o "$TMP/re-enroll.out" -w "%{http_code}" --cacert "$LAB/pki/ca.pem" \
+      -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/enroll" -H "content-type: application/json" --data-binary @-)
+set -e
+[ "$ENROLL_RC" != "200" ] && pass "enrollment token is single-use (re-enroll HTTP $ENROLL_RC)" || fail "enrollment token was reusable"
+
 echo "[e2e] API health + MCP tools reachable on mgmt network"
 curl -fsS "$API_URL/healthz" >/dev/null && pass "api /healthz ok" || fail "api /healthz failed"
 curl -fsS "$API_URL/mcp/tools" | jq -e 'length > 0' >/dev/null && pass "api /mcp/tools returns tools" || fail "api /mcp/tools failed"

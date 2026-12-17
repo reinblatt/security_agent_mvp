@@ -25,3 +25,8 @@ sqlx.workspace = true
 
 [dev-dependencies]
 tower = "0.5"
+[features]
+# Serve the console WASM decoder. Requires crates/console/console.wasm to be
+# built first: cargo build -p console --target wasm32-unknown-unknown --release
+# && cp target/wasm32-unknown-unknown/release/console.wasm crates/console/
+console-wasm = []

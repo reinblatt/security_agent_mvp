@@ -11,6 +11,14 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| a.as_str() == flag)
+        .filter_map(|(i, _)| args.get(i + 1).cloned())
+        .collect()
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
     ExitCode::from(2)
@@ -35,7 +43,9 @@ async fn main() -> ExitCode {
         .unwrap_or_default();
 
     let mut service = IngestService::new(trust_bundle);
-    if let Some(token_path) = arg_value(&args, "--bootstrap-token") {
+    // Repeatable: each file is {"token": "...", "record": {...}}; the record
+    // (keyed by token hash) is what the store keeps.
+    for token_path in all_arg_values(&args, "--bootstrap-token") {
         let raw = match std::fs::read(&token_path) {
             Ok(v) => v,
             Err(e) => {

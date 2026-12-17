@@ -75,6 +75,31 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Build the mTLS client from on-disk transport files (re-run after renewal).
+fn build_client(cfg: &DaemonConfig) -> std::io::Result<AgentClient> {
+    let files = TransportFiles::load(
+        &cfg.trust_bundle_path,
+        &cfg.client_cert_path,
+        &cfg.client_key_path,
+        cfg.tls_spki_pins.clone(),
+        &cfg.server_name,
+    )
+    .map_err(|e| std::io::Error::other(format!("transport files: {e}")))?;
+    AgentClient::new(&files, &cfg.ingest_addr)
+        .map_err(|e| std::io::Error::other(format!("transport config: {e}")))
+}
+
+/// Write a file with owner-only permissions where the platform supports it.
+fn write_secret_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    std::fs::write(path, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 /// Load identity + signed trust material and build the processor (§8, §9.4).
 /// Fails closed: any missing or unverifiable input is an error, never a
 /// default.
@@ -230,38 +255,102 @@ fn err_str(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Minimum seconds between cert-renewal attempts after a failure, so a
+/// broken renew path cannot spam the ingest listener every poll.
+const RENEW_RETRY_SECS: i64 = 300;
+
 /// The running daemon: processor + mTLS client + executor context.
 pub struct Daemon {
     material: DaemonMaterial,
     client: AgentClient,
     snapshot_dir: PathBuf,
+    cfg: DaemonConfig,
+    /// Unix time before which no renewal attempt is made (failure backoff).
+    next_renew_attempt: i64,
 }
 
 impl Daemon {
     pub fn new(cfg: &DaemonConfig) -> std::io::Result<Self> {
         let material = load_material(cfg)?;
-        let files = TransportFiles::load(
-            &cfg.trust_bundle_path,
-            &cfg.client_cert_path,
-            &cfg.client_key_path,
-            cfg.tls_spki_pins.clone(),
-            &cfg.server_name,
-        )
-        .map_err(|e| std::io::Error::other(format!("transport files: {e}")))?;
-        let client = AgentClient::new(&files, &cfg.ingest_addr)
-            .map_err(|e| std::io::Error::other(format!("transport config: {e}")))?;
+        let client = build_client(cfg)?;
         let snapshot_dir = cfg.state_dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
         Ok(Self {
             material,
             client,
             snapshot_dir,
+            cfg: cfg.clone(),
+            next_renew_attempt: 0,
         })
+    }
+
+    /// §8.8: once the client cert passes 2/3 of its lifetime, renew it over
+    /// mTLS and rebuild the transport so later polls use the new cert.
+    /// Failures are logged and retried after [`RENEW_RETRY_SECS`]; the
+    /// existing cert keeps working until expiry.
+    async fn maybe_renew(&mut self) {
+        let now = now();
+        if now < self.next_renew_attempt {
+            return;
+        }
+        let pem = match std::fs::read_to_string(&self.cfg.client_cert_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "[agent] cert renewal check: read {}: {e}",
+                    self.cfg.client_cert_path.display()
+                );
+                self.next_renew_attempt = now + RENEW_RETRY_SECS;
+                return;
+            }
+        };
+        let (nb, na) = match pki::cert_validity_window_pem(&pem) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("[agent] cert renewal check: parse: {e}");
+                self.next_renew_attempt = now + RENEW_RETRY_SECS;
+                return;
+            }
+        };
+        if !pki::cert_needs_renewal(nb, na, now) {
+            return;
+        }
+        match self.renew_cert().await {
+            Ok(()) => eprintln!("[agent] client cert renewed"),
+            Err(e) => eprintln!("[agent] cert renewal failed: {e}"),
+        }
+        self.next_renew_attempt = now + RENEW_RETRY_SECS;
+    }
+
+    /// POST `/agent/renew` with a CSR for the existing client key, persist
+    /// the issued chain, and rebuild the mTLS client.
+    async fn renew_cert(&mut self) -> std::io::Result<()> {
+        let agent_id = self.material.processor.config().agent_id.clone();
+        let key_pem = std::fs::read_to_string(&self.cfg.client_key_path)?;
+        let csr_pem = pki::csr_for_key(&key_pem, &agent_id)
+            .map_err(|e| std::io::Error::other(format!("csr: {e}")))?;
+        let resp: proto::RenewResponse = self
+            .client
+            .post_json("/agent/renew", &proto::RenewRequest { csr_pem })
+            .await?;
+        if resp.agent_id != agent_id {
+            return Err(std::io::Error::other(format!(
+                "renew returned agent_id {} but expected {agent_id}",
+                resp.agent_id
+            )));
+        }
+        // Write via temp + rename so a crash cannot leave a half-written cert.
+        let tmp = self.cfg.client_cert_path.with_extension("pem.tmp");
+        write_secret_file(&tmp, &resp.cert_chain_pem)?;
+        std::fs::rename(&tmp, &self.cfg.client_cert_path)?;
+        self.client = build_client(&self.cfg)?;
+        Ok(())
     }
 
     /// One poll cycle: fetch pending envelopes, process, execute, report.
     /// Returns the number of jobs handled.
     pub async fn poll_once(&mut self) -> std::io::Result<usize> {
+        self.maybe_renew().await;
         let own_agent = self.material.processor.config().agent_id.clone();
         let own_tenant = self.material.processor.config().tenant_id.clone();
         let jobs: proto::AgentJobs = self.client.get_json("/agent/jobs").await?;

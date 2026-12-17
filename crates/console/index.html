@@ -4,25 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Safe Endpoint Approval</title>
-  <style>
-    :root { --bg:#f6f7f9; --fg:#1b1f24; --muted:#5b6572; --card:#fff; --line:#d8dde3; --warn:#8a3a00; --ok:#1f6a3a; --bad:#9b1c1c; }
-    body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
-    main { max-width: 980px; margin: 0 auto; padding: 24px; }
-    h1 { margin: 0 0 8px; font-size: 28px; }
-    p { color: var(--muted); line-height: 1.4; }
-    .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 16px 0; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
-    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
-    input { padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 320px; font: inherit; }
-    button { padding: 10px 14px; border: 1px solid #2f5ea8; background: #2f5ea8; color: #fff; border-radius: 8px; font: inherit; cursor: pointer; }
-    button:disabled { opacity: .6; cursor: default; }
-    pre { background: #f3f4f6; border: 1px solid var(--line); padding: 12px; overflow: auto; border-radius: 8px; font-size: 12px; }
-    .warn { color: var(--warn); }
-    .ok { color: var(--ok); }
-    .bad { color: var(--bad); }
-    code { background: #eef1f4; padding: 1px 4px; border-radius: 4px; }
-    .small { font-size: 12px; color: var(--muted); }
-  </style>
+  <link rel="stylesheet" href="/console/app.css" />
 </head>
 <body>
   <main>
@@ -33,15 +15,15 @@
       <div class="row">
         <div>
           <label for="jobId">Job ID</label>
-          <input id="jobId" placeholder="paste job id" />
+          <input id="jobId" class="job-id" placeholder="paste job id" />
         </div>
         <div>
           <label for="env">Environment</label>
-          <input id="env" value="prod" style="min-width:120px" />
+          <input id="env" class="env" value="prod" />
         </div>
         <div>
           <label for="approverId">Approver ID</label>
-          <input id="approverId" value="alice" style="min-width:160px" />
+          <input id="approverId" class="approver" value="alice" />
         </div>
         <div>
           <button id="load">Load job</button>
@@ -52,133 +34,16 @@
     </div>
 
     <div class="card">
-      <h3 style="margin-top:0">Decoded job (what you are approving)</h3>
+      <h3 class="card-title">Decoded job (what you are approving)</h3>
       <pre id="job">No job loaded.</pre>
     </div>
 
     <div class="card">
-      <h3 style="margin-top:0">Approval challenge</h3>
+      <h3 class="card-title">Approval challenge</h3>
       <pre id="challenge">No challenge loaded.</pre>
     </div>
   </main>
 
-  <script type="module">
-    const jobEl = document.getElementById('job');
-    const challengeEl = document.getElementById('challenge');
-    const statusEl = document.getElementById('status');
-    const jobIdEl = document.getElementById('jobId');
-    const envEl = document.getElementById('env');
-
-    const params = new URLSearchParams(location.search);
-    const pathMatch = location.pathname.match(/^\/jobs\/([^/]+)$/);
-    jobIdEl.value = params.get('id') || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
-
-    function setStatus(msg, cls='') { statusEl.className = 'small ' + cls; statusEl.textContent = msg; }
-    function b64urlToBytes(s) {
-      const b64 = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
-      const bin = atob(b64); const out = new Uint8Array(bin.length);
-      for (let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i); return out;
-    }
-    function bytesToB64url(buf) {
-      const bytes = new Uint8Array(buf); let bin = '';
-      for (const b of bytes) bin += String.fromCharCode(b);
-      return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-    }
-    function canonicalJson(value) {
-      if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-      if (value && typeof value === 'object') {
-        return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
-      }
-      return JSON.stringify(value);
-    }
-    async function sha256(bytes) {
-      return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    }
-    function hex(bytes) { return Array.from(bytes).map(b=>b.toString(16).padStart(2,'0')).join(''); }
-
-    async function loadJob() {
-      const id = jobIdEl.value.trim();
-      if (!id) { setStatus('Missing job id', 'bad'); return; }
-      setStatus('Loading job...');
-      const r = await fetch(`/jobs/${encodeURIComponent(id)}/view`);
-      const j = await r.json();
-      if (!r.ok) { jobEl.textContent = JSON.stringify(j, null, 2); setStatus('Failed to load job', 'bad'); return; }
-      jobEl.textContent = JSON.stringify(j, null, 2);
-      setStatus(`Loaded job ${id} (${j.state || 'unknown'})`);
-      return j;
-    }
-
-    async function loadChallenge() {
-      const id = jobIdEl.value.trim();
-      const env = envEl.value.trim() || 'prod';
-      const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge?env=${encodeURIComponent(env)}`);
-      const j = await r.json();
-      if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'challenge failed'); }
-      challengeEl.textContent = JSON.stringify(j, null, 2);
-      return j;
-    }
-
-    async function approve() {
-      const id = jobIdEl.value.trim();
-      const env = envEl.value.trim() || 'prod';
-      if (!id) { setStatus('Missing job id', 'bad'); return; }
-      try {
-        setStatus('Loading challenge...');
-        const ch = await loadChallenge();
-        await loadJob();
-
-        // Client-side check: recompute challenge from displayed job_body.
-        const bodyBytes = new TextEncoder().encode(canonicalJson(ch.job_body));
-        const prefix = new TextEncoder().encode('safe-endpoint/approve/v1\n');
-        const msg = new Uint8Array(prefix.length + bodyBytes.length);
-        msg.set(prefix, 0); msg.set(bodyBytes, prefix.length);
-        const digest = await sha256(msg);
-        const computed = hex(digest);
-        if (computed !== ch.challenge) {
-          throw new Error(`challenge mismatch (client recomputed ${computed})`);
-        }
-
-        if (!window.PublicKeyCredential) {
-          throw new Error('WebAuthn not available in this browser/context. Use a secure context and a configured platform/security key.');
-        }
-
-        setStatus('Requesting passkey assertion...');
-        const publicKey = {
-          challenge: b64urlToBytes(ch.challenge),
-          rpId: ch.rp_id || undefined,
-          userVerification: 'required',
-          timeout: 60000,
-          allowCredentials: [] // lab: discoverable/any credential for rp; production should supply allowCredentials
-        };
-        const cred = await navigator.credentials.get({ publicKey });
-        if (!cred) throw new Error('no credential returned');
-        const response = cred.response;
-        const approval = {
-          approver_id: (document.getElementById('approverId').value || 'alice').trim(),
-          key_id: cred.id,
-          authenticator_data: bytesToB64url(response.authenticatorData),
-          client_data_json: bytesToB64url(response.clientDataJSON),
-          signature: bytesToB64url(response.signature)
-        };
-
-        setStatus('Submitting approval...');
-        const r = await fetch(`/jobs/${encodeURIComponent(id)}/approve`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ env, assertions: [approval] })
-        });
-        const j = await r.json();
-        if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'approval failed'); }
-        jobEl.textContent = JSON.stringify(j, null, 2);
-        setStatus('Approved and signed. Envelope is ready for agent dispatch.', 'ok');
-      } catch (e) {
-        setStatus(String(e && e.message ? e.message : e), 'bad');
-      }
-    }
-
-    document.getElementById('load').onclick = () => loadJob().catch(e => setStatus(String(e), 'bad'));
-    document.getElementById('approve').onclick = () => approve();
-    if (jobIdEl.value) loadJob().catch(e => setStatus(String(e), 'bad'));
-  </script>
+  <script type="module" src="/console/app.js"></script>
 </body>
 </html>

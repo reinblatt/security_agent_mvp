@@ -75,6 +75,7 @@ services:
        "--ca-key", "/lab/pki/ca.key",
        "--trust-domain", "safe-endpoint.local",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
+       "--bootstrap-token", "/lab/ingest/enroll-token.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
        "--dispatch-token-file", "/lab/ingest/dispatch-token"]
     volumes:
@@ -103,33 +104,77 @@ services:
       - labstate:/lab:ro
       - agentstate:/var/lib/safe-endpoint
     networks: [agents]
+    # The daemon renews its client cert in place (§8.8), so the cert+key live
+    # on the writable agentstate volume; seed them from the pre-enrolled lab
+    # identity on first boot only (a renewed cert must survive restarts).
     command:
-      - /usr/local/bin/agent
-      - run
-      - --key
-      - /lab/agent/identity.json
-      - --trust
-      - /lab/trust/root.json
-      - --policy
-      - /lab/trust/policy.signed.json
-      - --approvers
-      - /lab/trust/approvers.signed.json
-      - --state-dir
-      - /var/lib/safe-endpoint
-      - --ingest-addr
-      - ingest:9444
-      - --server-name
-      - ingest
-      - --ca
-      - /lab/pki/ca.pem
-      - --tls-cert
-      - /lab/agent/client.pem
-      - --tls-key
-      - /lab/agent/client.key
-      - --pin-file
-      - /lab/pki/server-pin.hex
-      - --poll-secs
-      - "2"
+      - sh
+      - -c
+      - |
+        set -e
+        if [ ! -f /var/lib/safe-endpoint/client.pem ]; then
+          cp /lab/agent/client.pem /var/lib/safe-endpoint/client.pem
+          cp /lab/agent/client.key /var/lib/safe-endpoint/client.key
+          chmod 600 /var/lib/safe-endpoint/client.key
+        fi
+        exec /usr/local/bin/agent run \
+          --key /lab/agent/identity.json \
+          --trust /lab/trust/root.json \
+          --policy /lab/trust/policy.signed.json \
+          --approvers /lab/trust/approvers.signed.json \
+          --state-dir /var/lib/safe-endpoint \
+          --ingest-addr ingest:9444 \
+          --server-name ingest \
+          --ca /lab/pki/ca.pem \
+          --tls-cert /var/lib/safe-endpoint/client.pem \
+          --tls-key /var/lib/safe-endpoint/client.key \
+          --pin-file /lab/pki/server-pin.hex \
+          --poll-secs 2
+
+  # Agent that performs real §8 first-boot enrollment at container start:
+  # `agent enroll` (token + CSR -> issued cert on the writable volume), then
+  # the same `agent run` daemon loop as the pre-enrolled agent.
+  agent-enroll:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      ingest:
+        condition: service_started
+    environment:
+      RUST_LOG: info
+    volumes:
+      - labstate:/lab:ro
+      - enrollstate:/var/lib/safe-endpoint
+    networks: [agents]
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        /usr/local/bin/agent enroll \
+          --key /var/lib/safe-endpoint/identity.json \
+          --ingest-addr ingest:9443 \
+          --server-name ingest \
+          --ca /lab/pki/ca.pem \
+          --tenant-id tenant-a \
+          --token-file /lab/ingest/enroll-agent-token \
+          --tls-key-out /var/lib/safe-endpoint/client.key \
+          --tls-cert-out /var/lib/safe-endpoint/client.pem \
+          --pin-file /lab/pki/server-pin.hex
+        exec /usr/local/bin/agent run \
+          --key /var/lib/safe-endpoint/identity.json \
+          --trust /lab/trust/root.json \
+          --policy /lab/trust/policy.signed.json \
+          --approvers /lab/trust/approvers.signed.json \
+          --state-dir /var/lib/safe-endpoint \
+          --ingest-addr ingest:9444 \
+          --server-name ingest \
+          --ca /lab/pki/ca.pem \
+          --tls-cert /var/lib/safe-endpoint/client.pem \
+          --tls-key /var/lib/safe-endpoint/client.key \
+          --pin-file /lab/pki/server-pin.hex \
+          --poll-secs 2
 
   agent-ubuntu-prod:
     image: safe-endpoint-lab:local
@@ -216,6 +261,8 @@ services:
         condition: service_started
       db:
         condition: service_healthy
+      agent-enroll:
+        condition: service_started
     command: ["/usr/local/bin/lab-e2e.sh"]
     environment:
       INGEST_HOST: ingest
@@ -224,11 +271,13 @@ services:
       API_URL: "http://api:8080"
     volumes:
       - labstate:/lab
+      - enrollstate:/enrollstate:ro
     networks: [agents, mgmt]
 
 volumes:
   labstate:
   agentstate:
+  enrollstate:
 
 networks:
   mgmt:

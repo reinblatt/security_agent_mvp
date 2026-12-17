@@ -52,8 +52,12 @@ pub struct ApprovalChallenge {
     pub job_id: String,
     /// hex-encoded SHA-256 challenge passed to `navigator.credentials.get()`.
     pub challenge: String,
-    /// The exact canonical JobBody bytes the passkey will authorize.
+    /// The exact canonical JobBody the passkey will authorize, as an object.
     pub job_body: JobBody,
+    /// base64 of the canonical JobBody bytes. The console MUST hash these
+    /// exact bytes for its challenge check — re-serializing `job_body` in
+    /// JS does not reproduce the signed bytes (§9.3).
+    pub payload_b64: String,
     pub rp_id: Option<String>,
     pub origin: Option<String>,
 }
@@ -104,8 +108,13 @@ impl axum::response::IntoResponse for HttpError {
     }
 }
 
+/// Strict CSP for the approval console (§12.5): no inline script, no inline
+/// style, same-origin assets only. `'wasm-unsafe-eval'` is required for
+/// `WebAssembly.instantiate` under CSP3.
+const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
 pub fn router(state: ApiState) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/", get(console_index))
         .route("/console", get(console_index))
         .route("/healthz", get(|| async { "ok" }))
@@ -116,17 +125,51 @@ pub fn router(state: ApiState) -> Router {
         .route("/jobs/{id}/view", get(console_job))
         .route("/jobs/{id}/challenge", get(approval_challenge))
         .route("/jobs/{id}/approve", post(approve_job))
-        .with_state(state)
+        .route("/console/app.js", get(console_app_js))
+        .route("/console/app.css", get(console_app_css));
+    #[cfg(feature = "console-wasm")]
+    let app = app.route("/console/console.wasm", get(console_wasm));
+    app.with_state(state)
 }
 
 async fn console_index() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, CONSOLE_CSP),
+        ],
         Html(CONSOLE_HTML),
     )
 }
 
 const CONSOLE_HTML: &str = include_str!("../../console/index.html");
+const CONSOLE_APP_JS: &str = include_str!("../../console/app.js");
+const CONSOLE_APP_CSS: &str = include_str!("../../console/app.css");
+
+#[cfg(feature = "console-wasm")]
+const CONSOLE_WASM: &[u8] = include_bytes!("../../console/console.wasm");
+
+async fn console_app_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        CONSOLE_APP_JS,
+    )
+}
+
+async fn console_app_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        CONSOLE_APP_CSS,
+    )
+}
+
+#[cfg(feature = "console-wasm")]
+async fn console_wasm() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/wasm")],
+        CONSOLE_WASM.to_vec(),
+    )
+}
 
 fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
     if !state.lab_auth {
@@ -212,6 +255,9 @@ async fn console_job(
         "approvals": rec.approvals,
     });
     if let Some(envelope) = rec.envelope {
+        // `envelope.payload` is already base64 of the canonical JobBody bytes —
+        // hand it to the console verbatim so it signs/displays exact bytes.
+        view["payload_b64"] = serde_json::Value::String(envelope.payload.clone());
         let payload = envelope
             .payload_bytes()
             .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
@@ -244,7 +290,8 @@ async fn approval_challenge(
     Ok(Json(ApprovalChallenge {
         job_id: id,
         challenge,
-        job_body: body,
+        job_body: body.clone(),
+        payload_b64: proto::b64_encode(&body.canonical_bytes()),
         rp_id,
         origin,
     }))
@@ -427,6 +474,53 @@ mod tests {
         assert_eq!(rec["requested_by"]["id"], "ai-1");
         // The spoofed principal from the JSON body was ignored.
         assert_ne!(rec["requested_by"]["id"], "spoof");
+    }
+
+    #[tokio::test]
+    async fn console_served_with_strict_csp_and_external_assets() {
+        let app = router(state("http://127.0.0.1:1").await);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/console")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(csp.contains("default-src 'none'"));
+        assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        let html = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let html = String::from_utf8_lossy(&html);
+        // §12.5: no inline script — the page must reference external assets.
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("/console/app.js"));
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/console/app.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
     }
 
     #[tokio::test]

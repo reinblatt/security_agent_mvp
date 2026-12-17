@@ -11,5 +11,6 @@ hex.workspace = true
 rand.workspace = true
 sha2.workspace = true
 rcgen.workspace = true
+x509-parser.workspace = true
 time.workspace = true
 rustls-pki-types.workspace = true

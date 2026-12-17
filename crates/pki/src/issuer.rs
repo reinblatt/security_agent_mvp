@@ -19,6 +19,7 @@ use rcgen::{
 };
 use rustls_pki_types::pem::PemObject;
 use time::OffsetDateTime;
+use x509_parser::prelude::FromDer;
 
 /// Agent client-cert lifetime per spec §7.1.
 pub const AGENT_CERT_TTL_SECS: i64 = 7 * 24 * 60 * 60;
@@ -163,6 +164,30 @@ pub fn csr_for_key(key_pem: &str, common_name: &str) -> Result<String, PkiError>
     csr.pem().map_err(|_| PkiError::BadCsr)
 }
 
+/// Parse the first certificate in `pem` and return its validity window as
+/// `(not_before, not_after)` unix seconds. Used by the agent daemon to
+/// schedule renewal at 2/3 of the cert lifetime (§8.8).
+pub fn cert_validity_window_pem(pem: &str) -> Result<(i64, i64), PkiError> {
+    let der = rustls_pki_types::CertificateDer::from_pem_slice(pem.as_bytes())
+        .map_err(|_| PkiError::BadCert)?;
+    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(der.as_ref())
+        .map_err(|_| PkiError::BadCert)?;
+    let validity = cert.tbs_certificate.validity();
+    Ok((
+        validity.not_before.timestamp(),
+        validity.not_after.timestamp(),
+    ))
+}
+
+/// §8.8: renew once the cert is past 2/3 of its validity window.
+pub fn cert_needs_renewal(not_before: i64, not_after: i64, now: i64) -> bool {
+    let lifetime = not_after.saturating_sub(not_before);
+    if lifetime <= 0 {
+        return true;
+    }
+    now >= not_before.saturating_add(lifetime.saturating_mul(2) / 3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +262,36 @@ mod tests {
         let san = crate::san::extract_spiffe_uri_from_cert_der(&leaf_der(&issued.cert_chain_pem))
             .unwrap();
         assert_eq!(san, "spiffe://d/tenant/t/agent/a");
+    }
+
+    #[test]
+    fn validity_window_and_renewal_threshold() {
+        let (ca, _, _) = CaIssuer::generate_test_ca().unwrap();
+        let (csr_pem, _) = generate_client_csr("agent-3").unwrap();
+        let now = 1_000_000i64;
+        let issued = ca
+            .issue_agent_cert(&csr_pem, "d", "t", "a", 9, now)
+            .unwrap();
+        // Extract just the leaf PEM for the window parse.
+        let leaf_pem = issued
+            .cert_chain_pem
+            .split("-----END CERTIFICATE-----")
+            .next()
+            .unwrap()
+            .to_string()
+            + "-----END CERTIFICATE-----\n";
+        let (nb, na) = cert_validity_window_pem(&leaf_pem).unwrap();
+        // Window spans the TTL plus the not_before skew backdate.
+        assert_eq!(na - nb, AGENT_CERT_TTL_SECS + NOT_BEFORE_SKEW_SECS);
+        assert_eq!(nb, now - NOT_BEFORE_SKEW_SECS);
+        // Fresh cert: no renewal. Past 2/3: renewal due.
+        assert!(!cert_needs_renewal(nb, na, now));
+        let renew_at = nb + (na - nb) * 2 / 3;
+        assert!(cert_needs_renewal(nb, na, renew_at));
+        assert!(cert_needs_renewal(nb, na, na + 1));
+        // Degenerate window renews immediately.
+        assert!(cert_needs_renewal(100, 100, 100));
+        // Garbage PEM fails closed.
+        assert_eq!(cert_validity_window_pem("not pem"), Err(PkiError::BadCert));
     }
 }

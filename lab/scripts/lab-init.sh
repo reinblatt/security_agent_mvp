@@ -102,4 +102,26 @@ DISPATCH_TOKEN=$(openssl rand -hex 32)
 echo -n "$DISPATCH_TOKEN" > "$OUT/ingest/dispatch-token"
 chmod 600 "$OUT/ingest/dispatch-token"
 
+# Second single-use enrollment token for the agent-enroll lab service, which
+# exercises the real `agent enroll` -> `agent run` bootstrap path. The agent
+# reads the plaintext token; ingest loads the hashed record.
+ENROLL_TOKEN=$(openssl rand -hex 32)
+ENROLL_TOKEN_HASH=$(printf '%s' "$ENROLL_TOKEN" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d ' \n')
+cat > "$OUT/ingest/enroll-token.json" <<EOF
+{
+  "token": "${ENROLL_TOKEN}",
+  "record": {
+    "token_hash_hex": "${ENROLL_TOKEN_HASH}",
+    "tenant_id": "tenant-a",
+    "env": "prod",
+    "max_uses": 1,
+    "uses": 0,
+    "expires_at": 4102444800,
+    "created_by": "lab-init"
+  }
+}
+EOF
+echo -n "$ENROLL_TOKEN" > "$OUT/ingest/enroll-agent-token"
+chmod 600 "$OUT/ingest/enroll-agent-token"
+
 echo "[lab-init] done."

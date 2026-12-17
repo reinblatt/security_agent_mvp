@@ -9,7 +9,10 @@
 pub mod issuer;
 pub mod san;
 
-pub use issuer::{csr_for_key, generate_client_csr, CaIssuer, IssuedCert};
+pub use issuer::{
+    cert_needs_renewal, cert_validity_window_pem, csr_for_key, generate_client_csr, CaIssuer,
+    IssuedCert,
+};
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,8 @@ pub enum PkiError {
     BadCaKey,
     #[error("certificate issuance failed")]
     Issuance,
+    #[error("unparsable certificate")]
+    BadCert,
 }
 
 pub fn hash_token(token: &str) -> [u8; 32] {

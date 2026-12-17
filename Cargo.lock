@@ -1512,6 +1512,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "time",
+ "x509-parser",
 ]
 
 [[package]]
