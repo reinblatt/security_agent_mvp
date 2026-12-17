@@ -28,10 +28,15 @@ scaffolding remains for later phases.
 
 ### Remaining (requires lab / later phases)
 
-- `ingest` (mTLS, enrollment), `api` HTTP/DB layer, `pki`, `console` (WASM)
-- TLS transport with `X25519MLKEM768` + SPKI pinning (needs aws-lc-rs)
+- Full production HTTP/DB wiring for `api`, complete PKI issuance ceremony,
+  and `console` WASM packaging
+- Real end-to-end production transport, TUF/WASM integration, and VM lab
 - `tough` artifact fetching (signed rollout decisions exist), WASM sandbox,
   WebAuthn end-to-end, VM patch/rollback, NVD seed ingestion, Docker/VM lab,
   hosted CI runner
+
+The bounded Docker lab core is runnable via `lab/scripts/run-lab.ps1` and passed
+its end-to-end checks. Full compose startup can exceed host Docker resource
+limits; VM/action services remain separate acceptance work.
 
 See `docs/STATUS.md` for the full, test-backed breakdown.

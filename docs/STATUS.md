@@ -162,6 +162,19 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   real WASM sandbox (stub only), WebAuthn end-to-end against a real authenticator,
   VM snapshot rollback, binary self-update flow.
 
+## Lab validation
+
+- `lab/scripts/run-lab.ps1` builds the lab image and runs a bounded core stack:
+  db/init, ingest, signer, API, mirror, and the enrollment agent.
+- The bounded core lab passed its end-to-end runner on Docker Desktop:
+  private-CA TLS, wrong-CA rejection, mTLS client enforcement, SPIFFE enrollment,
+  single-use enrollment, forged-envelope refusal, API tools, and signer/API
+  health checks.
+- Starting every compose service in one run exceeded this host's Docker Desktop
+  resource limit (exit 137). Full-stack VM/action services should be run
+  explicitly or with a resource profile appropriate for their acceptance scope;
+  the bounded core runner is the default smoke test.
+
 ## Notes
 
 - `Cargo.toml` keeps a workspace dependency catalog for upcoming phases; cargo
