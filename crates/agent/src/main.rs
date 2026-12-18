@@ -462,10 +462,7 @@ fn renew(args: &[String]) -> ExitCode {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    println!(
-        "renewed: {} (cert serial {})",
-        resp.agent_id, resp.cert_serial
-    );
+    println!("renewed: {}", resp.agent_id);
     println!("wrote {tls_cert_out}");
     ExitCode::SUCCESS
 }
