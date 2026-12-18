@@ -82,20 +82,28 @@ async fn handle_conn<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut buf = vec![0u8; 16 * 1024];
-    let mut read = 0usize;
-    loop {
-        let n = stream.read(&mut buf[read..]).await?;
+    // Read the request head (bounded), then the body per Content-Length.
+    // Inventory payloads exceed the old fixed 16 KiB buffer, so the body is
+    // streamed explicitly with a hard cap.
+    const MAX_HEAD: usize = 64 * 1024;
+    const MAX_BODY: usize = 4 * 1024 * 1024;
+    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() >= MAX_HEAD {
+            return Ok(());
+        }
+        let n = stream.read(&mut chunk).await?;
         if n == 0 {
             return Ok(());
         }
-        read += n;
-        if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") || read == buf.len() {
-            break;
-        }
-    }
-    let req = String::from_utf8_lossy(&buf[..read]);
-    let mut lines = req.lines();
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head_text = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head_text.lines();
     let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -105,7 +113,29 @@ where
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
         .collect();
-    let body = req.split("\r\n\r\n").nth(1).unwrap_or("").trim();
+    let content_length = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse::<usize>().ok());
+    if content_length.is_some_and(|len| len > MAX_BODY) {
+        let resp =
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes()).await?;
+        return Ok(());
+    }
+    let mut body_bytes = buf[head_end..].to_vec();
+    if let Some(len) = content_length {
+        while body_bytes.len() < len {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            body_bytes.extend_from_slice(&chunk[..n]);
+        }
+        body_bytes.truncate(len);
+    }
+    let body = String::from_utf8_lossy(&body_bytes);
+    let body = body.trim();
 
     let (status, json) = match (method, path) {
         ("POST", "/enroll") => match serde_json::from_str::<EnrollmentRequest>(body) {
@@ -152,6 +182,21 @@ where
                 )
             }
         }
+        // Scheduled telemetry push (§12): agent posts its inventory JSON on a
+        // cadence; identity comes from the verified client-cert SAN.
+        ("POST", "/agent/inventory") => match serde_json::from_str::<serde_json::Value>(body) {
+            Ok(v) => {
+                let mut svc = svc.lock().await;
+                match svc.authenticate_client(peer_san) {
+                    Ok(id) => match svc.record_inventory(&id.agent_id, v) {
+                        Ok(()) => ("200 OK", "{\"ok\":true}".into()),
+                        Err(e) => err_response(e),
+                    },
+                    Err(e) => err_response(e),
+                }
+            }
+            Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
+        },
         ("POST", "/agent/result") => match serde_json::from_str::<JobResultReport>(body) {
             Ok(r) => {
                 let mut svc = svc.lock().await;

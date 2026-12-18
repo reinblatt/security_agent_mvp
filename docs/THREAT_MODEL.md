@@ -59,6 +59,7 @@ A root agent on Linux hosts executes only typed, permissioned actions. It connec
 ## Security-relevant invariants
 
 - Agent refuses on missing/unparseable trust material (fail closed).
+- Agent telemetry pushes (`/agent/inventory`) are bound to the verified client-cert SAN; the body cannot name another agent.
 - Agent verifies envelope signatures before parsing trusted fields.
 - Agent binds jobs to `agent_id`, `tenant_id`, time window, and replay set.
 - Agent verifies WebAuthn approvals locally against signed approver set.

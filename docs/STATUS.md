@@ -84,6 +84,11 @@ a feature is only listed as done when an automated test exercises it.
   verified before return and again at load). `tough` was evaluated and
   rejected — TUF 1.0 cannot express hybrid Ed25519+ML-DSA-65 signatures.
 - `.status` CLI: `agent id`, `agent verify`.
+- Daemon (`daemon` subcommand): mTLS poll loop with cert auto-renewal
+  (`/agent/renew` at 2/3 lifetime, failure backoff), audit upload cursor,
+  and scheduled inventory telemetry — `--inventory-secs N` pushes
+  `agent_actions::inventory::collect()` to `POST /agent/inventory` every N
+  seconds (first poll reports immediately; failures logged, never fatal).
 - Tests: 35.
 
 ### `agent-actions` — typed, shell-free actions (§10)
@@ -106,6 +111,13 @@ a feature is only listed as done when an automated test exercises it.
   audit-checkpoint, module-signer and tls-ca roles plus a simulated EdDSA
   WebAuthn approver, and writes signed `root.json`, `policy.signed.json`,
   `approvers.signed.json` and `keys/`. Output is verifiably loadable by `trust`.
+- `publish-target`: release publishing — hashes the artifact (SHA-256 +
+  length), copies it to `{mirror}/targets/{kind}/{name}/{version}` (the
+  layout `TargetsMetadata::artifact_url` resolves), upserts the release into
+  signed `TargetsMetadata` (loaded from `--existing` or fresh), validates,
+  bumps `version`, and re-signs with the `module-signer` key. `--revoke`
+  flags a release for the fleet-wide kill switch without touching artifacts.
+- Tests: 2.
 
 ### `test-runner` — §15 acceptance suite (lab-independent subset)
 22 integration tests covering: unsigned / unknown-key / stripped-ML-DSA →
@@ -161,7 +173,7 @@ signed staged rollout + kill-switch rollback).
   validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
 the `/ui` + `/api` read surface.
 
-Total workspace tests: **212** (`cargo test --workspace`).
+Total workspace tests: **215** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -174,8 +186,12 @@ Total workspace tests: **212** (`cargo test --workspace`).
 - TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth
   for `/enroll`; requires `X25519MLKEM768` as preferred KEX.
 - HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`, `/agent/result`,
-  `/agent/audit`; identity for mTLS routes derived only from verified
-  client-cert SPIFFE SAN. `POST /agent/audit` (§13) re-verifies each batch's
+  `/agent/audit`, `/agent/inventory`; identity for mTLS routes derived only
+  from verified client-cert SPIFFE SAN. `POST /agent/inventory` (§12) accepts
+  scheduled telemetry pushes (JSON object, ≤1 MiB) bound to the caller's
+  agent id — no dispatched job required. The HTTP reader is Content-Length
+  driven (4 MiB body cap) so inventory payloads larger than the old fixed
+  buffer are handled correctly. `POST /agent/audit` (§13) re-verifies each batch's
   sequence/`prev_hash` linkage and hybrid signatures against the
   enrollment-bound audit identity key before storing — edited or deleted
   entries are rejected. The agent daemon uploads new entries every poll with
@@ -183,8 +199,8 @@ Total workspace tests: **212** (`cargo test --workspace`).
   results are retained per agent as inventory snapshots, exposed read-only via
   token-guarded `GET /inventory` on the enroll listener (lab shim; production
   needs an authenticated internal channel).
-- Tests: 15 lib (incl. audit chain/tamper/binding, inventory snapshots) +
-  3 transport handshake + 2 HTTP integration.
+- Tests: 17 lib (incl. audit chain/tamper/binding, inventory snapshots and
+  telemetry pushes) + 3 transport handshake + 2 HTTP integration.
 
 ### `agent` — mTLS transport/client (§7)
 - Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,
@@ -221,7 +237,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   remains gated.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
 - Not yet: `targets.json` distribution to agents and the lab mirror service
-  (fetcher is implemented and unit-tested; wiring is lab-blocked), binary
+  (fetcher is implemented and unit-tested; `keyctl publish-target` produces
+  the signed metadata + mirror layout — wiring is lab-blocked), binary
   self-update flow, WebAuthn end-to-end against a real authenticator,
   VM snapshot rollback.
 

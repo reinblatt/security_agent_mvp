@@ -31,6 +31,9 @@ test counts.
 - [~] Phase 3 — typed actions
   - [x] Inventory, diagnose, fetch, restart, patch-domain units
   - [x] Debian apt/Rocky dnf container planning smoke
+  - [x] Scheduled inventory telemetry: daemon `--inventory-secs` pushes
+    `agent_actions::inventory::collect()` to `POST /agent/inventory` on the
+    mTLS ingest plane (identity bound to client-cert SAN, no job required)
   - [ ] Real apt/dnf patch and rollback acceptance
   - [ ] Planted-fault diagnose acceptance
   - [ ] VM snapshot/reboot/rollback acceptance
@@ -68,6 +71,9 @@ test counts.
     `agent::fetch::ArtifactFetcher` (HTTP/1.1 GET, no redirects, size cap,
     sha256/length pin verified). `tough` evaluated and rejected — TUF 1.0
     signature schemes cannot express hybrid Ed25519+ML-DSA-65 (see DECISIONS.md)
+  - [x] Release publishing: `keyctl publish-target` hashes+copies the artifact
+    into `{mirror}/targets/{kind}/{name}/{version}`, upserts it into signed
+    `TargetsMetadata`, re-signs with `module-signer`, supports `--revoke`
   - [ ] Bad-build canary halt/rollback lab acceptance
 - [x] Phase 8 — NVD/catalog
   - [x] Seed/catalog domain logic and unit tests
@@ -85,7 +91,7 @@ test counts.
 - [ ] Phase 10 — external review
   - [ ] External security review
   - [ ] Critical/high findings triaged
-  - [ ] Threat model published/updated
+  - [x] Threat model published/updated (`docs/THREAT_MODEL.md`, matches spec §3)
 
 ## Security/acceptance gates
 

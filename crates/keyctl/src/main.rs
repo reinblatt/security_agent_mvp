@@ -18,6 +18,8 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl pubkey        --key <seed.json>");
     eprintln!("  keyctl sign-metadata --key <seed.json> --role <role> --in <payload.json> --out <signed.json>");
     eprintln!("  keyctl approver-add --set <approvers.signed.json> --key <approver-set.json> --attestation <attestation.cbor|json> --approver-id <id> --actions <csv> --envs <csv> --role <role> --out <signed.json>");
+    eprintln!("  keyctl publish-target --key <module-signer.json> [--existing <targets.signed.json>] --artifact <file> --kind agent|module --name <n> --version <v> [--ring canary|staged|stable] [--repository-base <url>] [--expires-at <unix>] --out-dir <mirror-dir>");
+    eprintln!("  keyctl publish-target --key <module-signer.json> --existing <targets.signed.json> --kind <k> --name <n> --version <v> --revoke --out-dir <mirror-dir>");
     ExitCode::from(2)
 }
 
@@ -162,6 +164,76 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("approver-add failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "publish-target" => {
+            let (Some(key), Some(kind_s), Some(name), Some(version), Some(out_dir)) = (
+                arg_value(&args, "--key"),
+                arg_value(&args, "--kind"),
+                arg_value(&args, "--name"),
+                arg_value(&args, "--version"),
+                arg_value(&args, "--out-dir"),
+            ) else {
+                return usage();
+            };
+            let kind = match kind_s.as_str() {
+                "agent" => trust::TargetKind::Agent,
+                "module" => trust::TargetKind::Module,
+                other => {
+                    eprintln!("unknown kind: {other}");
+                    return ExitCode::from(2);
+                }
+            };
+            let ring = match arg_value(&args, "--ring").as_deref() {
+                None | Some("stable") => trust::Ring::Stable,
+                Some("canary") => trust::Ring::Canary,
+                Some("staged") => trust::Ring::Staged,
+                Some(other) => {
+                    eprintln!("unknown ring: {other}");
+                    return ExitCode::from(2);
+                }
+            };
+            let revoke = args.iter().any(|a| a == "--revoke");
+            let artifact = arg_value(&args, "--artifact");
+            if !revoke && artifact.is_none() {
+                eprintln!("--artifact is required unless --revoke");
+                return usage();
+            }
+            let expires_at = arg_value(&args, "--expires-at").and_then(|s| s.parse().ok());
+            match keyctl::publish_target(
+                Path::new(&key),
+                arg_value(&args, "--existing").as_deref().map(Path::new),
+                artifact
+                    .as_deref()
+                    .map(Path::new)
+                    .unwrap_or_else(|| Path::new("")),
+                kind,
+                &name,
+                &version,
+                ring,
+                revoke,
+                arg_value(&args, "--repository-base").as_deref(),
+                expires_at,
+                Path::new(&out_dir),
+            ) {
+                Ok(outcome) => {
+                    println!("wrote {}", outcome.targets_json.display());
+                    if let Some(p) = outcome.artifact_path {
+                        println!("artifact: {}", p.display());
+                    }
+                    println!(
+                        "release: {} {} sha256={} revoked={}",
+                        outcome.release.name,
+                        outcome.release.version,
+                        outcome.release.sha256,
+                        outcome.release.revoked
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("publish-target failed: {e}");
                     ExitCode::FAILURE
                 }
             }

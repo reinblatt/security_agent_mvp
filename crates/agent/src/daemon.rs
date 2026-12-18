@@ -48,6 +48,10 @@ pub struct DaemonConfig {
     pub tls_spki_pins: Vec<String>,
     /// Seconds between polls when the queue is empty.
     pub poll_interval: Duration,
+    /// Interval between scheduled inventory telemetry pushes to
+    /// `POST /agent/inventory` (§12). `None` disables scheduled reporting —
+    /// inventory is still collected on demand by dispatched jobs.
+    pub inventory_interval: Option<Duration>,
 }
 
 /// Material shared between the acceptance processor and the executor.
@@ -281,6 +285,8 @@ pub struct Daemon {
     audit_cursor: u64,
     /// File persisting `audit_cursor` across restarts.
     audit_cursor_path: PathBuf,
+    /// Unix time of the last successful inventory push (0 = never).
+    last_inventory_report: i64,
 }
 
 impl Daemon {
@@ -302,6 +308,7 @@ impl Daemon {
             next_renew_attempt: 0,
             audit_cursor,
             audit_cursor_path,
+            last_inventory_report: 0,
         })
     }
 
@@ -386,7 +393,40 @@ impl Daemon {
             self.handle_envelope(envelope).await?;
         }
         self.upload_audit().await?;
+        self.maybe_report_inventory().await;
         Ok(handled)
+    }
+
+    /// §12 scheduled telemetry: on `inventory_interval`, collect the host
+    /// inventory and POST it to `/agent/inventory` (no job required — ingest
+    /// binds the snapshot to the verified client-cert SAN). Failures are
+    /// logged and retried next interval; they never fail the poll.
+    async fn maybe_report_inventory(&mut self) {
+        let Some(interval) = self.cfg.inventory_interval else {
+            return;
+        };
+        let now = now();
+        if now.saturating_sub(self.last_inventory_report) < interval.as_secs().max(1) as i64 {
+            return;
+        }
+        let value = match serde_json::to_value(agent_actions::inventory::collect()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[agent] inventory collect: {e}");
+                return;
+            }
+        };
+        match self
+            .client
+            .post_json::<_, serde_json::Value>("/agent/inventory", &value)
+            .await
+        {
+            Ok(_) => {
+                self.last_inventory_report = now;
+                eprintln!("[agent] inventory reported");
+            }
+            Err(e) => eprintln!("[agent] inventory report failed: {e}"),
+        }
     }
 
     /// §13: upload audit entries the ingest plane has not yet accepted.

@@ -26,6 +26,9 @@ use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use thiserror::Error;
 
+/// Cap on a single agent inventory push (serialized JSON bytes).
+pub const MAX_INVENTORY_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum IngestError {
     #[error("unauthenticated")]
@@ -68,12 +71,15 @@ pub struct IngestService {
     inventory: BTreeMap<String, InventorySnapshot>,
 }
 
-/// Latest inventory result an agent posted via `POST /agent/result`.
+/// Latest inventory report an agent posted (`/agent/result` for an
+/// inventory job, or the `/agent/inventory` telemetry push).
 #[derive(Clone, Debug, Serialize)]
 pub struct InventorySnapshot {
     pub agent_id: String,
-    pub job_id: String,
-    /// `inventory` or `vuln_assess` — both return the same payload shape.
+    /// `Some` when the snapshot came from a dispatched job result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    /// `inventory`, `vuln_assess`, or `telemetry`.
     pub action: String,
     /// The agent's `Inventory` JSON (os/packages/ports/users/services).
     pub result: serde_json::Value,
@@ -184,7 +190,7 @@ impl IngestService {
                     agent_id.to_string(),
                     InventorySnapshot {
                         agent_id: agent_id.to_string(),
-                        job_id: report.job_id.clone(),
+                        job_id: Some(report.job_id.clone()),
                         action: report.action.as_str().to_string(),
                         result,
                     },
@@ -198,6 +204,36 @@ impl IngestService {
     /// Latest inventory snapshot per agent (control-plane read path).
     pub fn inventory_snapshots(&self) -> Vec<InventorySnapshot> {
         self.inventory.values().cloned().collect()
+    }
+
+    /// `POST /agent/inventory`: scheduled telemetry push (§12). The agent
+    /// identity comes from the verified client-cert SAN; the body must be a
+    /// JSON object within the size cap. Latest snapshot wins.
+    pub fn record_inventory(
+        &mut self,
+        agent_id: &str,
+        value: serde_json::Value,
+    ) -> Result<(), IngestError> {
+        if !value.is_object() {
+            return Err(IngestError::BadRequest("inventory must be a JSON object"));
+        }
+        if serde_json::to_vec(&value)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX)
+            > MAX_INVENTORY_BYTES
+        {
+            return Err(IngestError::BadRequest("inventory too large"));
+        }
+        self.inventory.insert(
+            agent_id.to_string(),
+            InventorySnapshot {
+                agent_id: agent_id.to_string(),
+                job_id: None,
+                action: "telemetry".to_string(),
+                result: value,
+            },
+        );
+        Ok(())
     }
 
     /// `POST /agent/audit` (§13): verify a batch of chain entries against the
@@ -611,7 +647,7 @@ mod tests {
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].agent_id, "A1");
-        assert_eq!(snaps[0].job_id, "j-1");
+        assert_eq!(snaps[0].job_id.as_deref(), Some("j-1"));
         assert_eq!(snaps[0].action, "inventory");
 
         // A newer success replaces the snapshot for that agent only.
@@ -622,7 +658,45 @@ mod tests {
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps.len(), 2);
         let a1 = snaps.iter().find(|s| s.agent_id == "A1").unwrap();
-        assert_eq!(a1.job_id, "j-3");
+        assert_eq!(a1.job_id.as_deref(), Some("j-3"));
+    }
+
+    #[test]
+    fn record_inventory_stores_telemetry_snapshot() {
+        let mut svc = IngestService::new("bundle");
+        let inv = serde_json::json!({
+            "os": {"pretty_name": "Debian 12"},
+            "packages": [{"name": "bash", "version": "5.2.15"}],
+            "listening_ports": [], "users": [], "services": []
+        });
+        svc.record_inventory("A1", inv.clone()).unwrap();
+        let snaps = svc.inventory_snapshots();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].agent_id, "A1");
+        assert_eq!(snaps[0].job_id, None);
+        assert_eq!(snaps[0].action, "telemetry");
+        assert_eq!(snaps[0].result, inv);
+
+        // A telemetry push and a job result both count; newest wins.
+        svc.record_result("A1", inventory_report("j-9", "succeeded"))
+            .unwrap();
+        let snaps = svc.inventory_snapshots();
+        assert_eq!(snaps[0].job_id.as_deref(), Some("j-9"));
+    }
+
+    #[test]
+    fn record_inventory_rejects_non_object_and_oversize() {
+        let mut svc = IngestService::new("bundle");
+        assert_eq!(
+            svc.record_inventory("A1", serde_json::json!([1, 2, 3])),
+            Err(IngestError::BadRequest("inventory must be a JSON object"))
+        );
+        let huge = serde_json::json!({"blob": "x".repeat(MAX_INVENTORY_BYTES)});
+        assert_eq!(
+            svc.record_inventory("A1", huge),
+            Err(IngestError::BadRequest("inventory too large"))
+        );
+        assert!(svc.inventory_snapshots().is_empty());
     }
 
     #[test]

@@ -174,6 +174,10 @@ fn run_daemon(args: &[String]) -> ExitCode {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(5),
         ),
+        inventory_interval: arg_value(args, "--inventory-secs")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+            .map(std::time::Duration::from_secs),
     };
 
     let rt = match tokio::runtime::Builder::new_multi_thread()

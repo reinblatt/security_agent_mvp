@@ -10,10 +10,11 @@ use proto::Action;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use trust::RolloutPlan;
 use trust::{
     Approver, ApproverSet, PolicyBundle, RoleKey, RoleKeys, RootMetadata, SignedMetadata,
-    ROLE_APPROVER_SET, ROLE_AUDIT_CHECKPOINT, ROLE_JOB_SIGNER, ROLE_MODULE_SIGNER, ROLE_POLICY,
-    ROLE_ROOT, ROLE_TLS_CA,
+    TargetKind, TargetRelease, TargetsMetadata, ROLE_APPROVER_SET, ROLE_AUDIT_CHECKPOINT,
+    ROLE_JOB_SIGNER, ROLE_MODULE_SIGNER, ROLE_POLICY, ROLE_ROOT, ROLE_TLS_CA,
 };
 
 #[derive(Debug, Error)]
@@ -305,6 +306,133 @@ pub fn sign_metadata(
     write_json(output, &signed)
 }
 
+/// What [`publish_target`] wrote.
+pub struct PublishOutcome {
+    /// Path of the freshly signed `targets.json`.
+    pub targets_json: PathBuf,
+    /// Mirror path the artifact was copied to (`None` for `--revoke`).
+    pub artifact_path: Option<PathBuf>,
+    /// The release entry that was upserted (or revoked).
+    pub release: TargetRelease,
+}
+
+/// Publish a target release into a mirror directory (§11, §16 Phase 7).
+///
+/// Hashes `artifact`, copies it to `{out_dir}/targets/{kind}/{name}/{version}`
+/// (the layout [`TargetsMetadata::artifact_url`] resolves), upserts the release
+/// into the targets metadata — loaded from `existing` when given — validates,
+/// bumps `version`, and re-signs with the `module-signer` key. With `revoke`
+/// the matching release is instead flagged `revoked` (fleet kill switch) and
+/// no artifact is written.
+#[allow(clippy::too_many_arguments)]
+pub fn publish_target(
+    key_path: &Path,
+    existing: Option<&Path>,
+    artifact: &Path,
+    kind: TargetKind,
+    name: &str,
+    version: &str,
+    ring: trust::Ring,
+    revoke: bool,
+    repository_base: Option<&str>,
+    expires_at: Option<i64>,
+    out_dir: &Path,
+) -> Result<PublishOutcome, KeyctlError> {
+    let mut meta = match existing {
+        Some(path) => {
+            let raw = std::fs::read(path)?;
+            let signed: SignedMetadata =
+                serde_json::from_slice(&raw).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+            signed
+                .parse::<TargetsMetadata>()
+                .map_err(|e| KeyctlError::Trust(e.to_string()))?
+        }
+        None => TargetsMetadata {
+            version: 0,
+            expires_at: 0,
+            plan: RolloutPlan::default(),
+            repository_base: None,
+            releases: Vec::new(),
+        },
+    };
+    meta.version += 1;
+    if let Some(base) = repository_base {
+        meta.repository_base = Some(base.to_string());
+    }
+    if let Some(exp) = expires_at {
+        meta.expires_at = exp;
+    }
+    if meta.expires_at == 0 {
+        meta.expires_at = now_unix() + 90 * 24 * 60 * 60;
+    }
+
+    let release = if revoke {
+        let rel = meta
+            .releases
+            .iter_mut()
+            .find(|r| r.kind == kind && r.name == name && r.version == version)
+            .ok_or_else(|| {
+                KeyctlError::Trust(format!(
+                    "no release {}/{}/{} to revoke",
+                    kind.as_str(),
+                    name,
+                    version
+                ))
+            })?;
+        rel.revoked = true;
+        rel.clone()
+    } else {
+        let bytes = std::fs::read(artifact)?;
+        let release = TargetRelease {
+            name: name.to_string(),
+            version: version.to_string(),
+            sha256: hex::encode(crypto::sha256(&bytes)),
+            length: bytes.len() as u64,
+            kind,
+            ring,
+            revoked: false,
+        };
+        meta.releases
+            .retain(|r| !(r.kind == kind && r.name == name && r.version == version));
+        meta.releases.push(release.clone());
+        let dest = out_dir
+            .join("targets")
+            .join(kind.as_str())
+            .join(name)
+            .join(version);
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        write_private(&dest, &bytes)?;
+        release
+    };
+
+    meta.validate(now_unix())
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let key = load_key(key_path)?;
+    let signed = meta
+        .sign(&[key])
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let targets_json = out_dir.join("targets.json");
+    write_json(&targets_json, &signed)?;
+    Ok(PublishOutcome {
+        targets_json,
+        artifact_path: (!revoke).then(|| {
+            out_dir
+                .join("targets")
+                .join(kind.as_str())
+                .join(name)
+                .join(version)
+        }),
+        release,
+    })
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 pub fn public_json(public: &HybridPublicKey) -> serde_json::Value {
     serde_json::json!({
         "ed25519": proto::b64_encode(&public.ed25519.to_bytes()),
@@ -424,6 +552,109 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("rpIdHash"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publish_target_writes_mirror_layout_and_signed_metadata() {
+        let dir = tempdir("publish-target");
+        let key_path = dir.join("module-signer.json");
+        let key = load_key(&key_path).unwrap();
+        let artifact = dir.join("agent.bin");
+        std::fs::write(&artifact, b"fake-agent-binary").unwrap();
+        let mirror = dir.join("mirror");
+
+        let out = publish_target(
+            &key_path,
+            None,
+            &artifact,
+            TargetKind::Agent,
+            "safe-endpoint-agent",
+            "1.2.0",
+            trust::Ring::Canary,
+            false,
+            Some("https://mirror.example"),
+            None,
+            &mirror,
+        )
+        .unwrap();
+
+        // Artifact landed at the path artifact_url() resolves.
+        let expected = mirror
+            .join("targets")
+            .join("agent")
+            .join("safe-endpoint-agent")
+            .join("1.2.0");
+        assert_eq!(out.artifact_path.as_deref(), Some(expected.as_path()));
+        assert_eq!(std::fs::read(&expected).unwrap(), b"fake-agent-binary");
+        assert_eq!(
+            out.release.sha256,
+            hex::encode(crypto::sha256(b"fake-agent-binary"))
+        );
+        assert_eq!(out.release.length, 17);
+
+        // Signed targets.json parses back to the same metadata.
+        let signed: SignedMetadata =
+            serde_json::from_slice(&std::fs::read(&out.targets_json).unwrap()).unwrap();
+        let meta: TargetsMetadata = signed.parse().unwrap();
+        assert_eq!(meta.version, 1);
+        assert_eq!(meta.releases.len(), 1);
+        assert_eq!(
+            meta.repository_base.as_deref(),
+            Some("https://mirror.example")
+        );
+        assert!(meta.expires_at > now_unix());
+        assert_eq!(
+            meta.artifact_url(&meta.releases[0]).unwrap(),
+            "https://mirror.example/targets/agent/safe-endpoint-agent/1.2.0"
+        );
+
+        // Second publish upserts and bumps the version.
+        let out2 = publish_target(
+            &key_path,
+            Some(&out.targets_json),
+            &artifact,
+            TargetKind::Agent,
+            "safe-endpoint-agent",
+            "1.2.0",
+            trust::Ring::Stable,
+            false,
+            None,
+            None,
+            &mirror,
+        )
+        .unwrap();
+        let signed2: SignedMetadata =
+            serde_json::from_slice(&std::fs::read(&out2.targets_json).unwrap()).unwrap();
+        let meta2: TargetsMetadata = signed2.parse().unwrap();
+        assert_eq!(meta2.version, 2);
+        assert_eq!(meta2.releases.len(), 1);
+        assert_eq!(meta2.releases[0].ring, trust::Ring::Stable);
+        // repository_base persisted from the first publish.
+        assert_eq!(
+            meta2.repository_base.as_deref(),
+            Some("https://mirror.example")
+        );
+
+        // Revoke marks the release without touching the artifact.
+        let out3 = publish_target(
+            &key_path,
+            Some(&out2.targets_json),
+            Path::new(""),
+            TargetKind::Agent,
+            "safe-endpoint-agent",
+            "1.2.0",
+            trust::Ring::Stable,
+            true,
+            None,
+            None,
+            &mirror,
+        )
+        .unwrap();
+        assert!(out3.release.revoked);
+        assert!(out3.artifact_path.is_none());
+        let _ = key;
 
         let _ = std::fs::remove_dir_all(&dir);
     }
