@@ -2,6 +2,7 @@
 //! symlink traversal and a hard size cap (§10).
 
 use crate::ActionError;
+use std::io::Read;
 use std::path::Path;
 use trust::PolicyBundle;
 
@@ -16,36 +17,73 @@ pub struct FetchedFile {
     pub sha256: [u8; 32],
 }
 
-/// Fetch `path` if and only if the signed policy allows it and no symlink is
-/// involved. The policy check is applied both to the requested and the
-/// canonicalized path.
+/// Open `path` without following a final-component symlink. On Unix this uses
+/// `O_NOFOLLOW`; other platforms get a plain open (documented residual risk —
+/// deployment targets are Linux).
+fn open_no_follow(path: &Path) -> Result<std::fs::File, ActionError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return ActionError::SymlinkDenied;
+        }
+        ActionError::Io(e.to_string())
+    })
+}
+
+/// Fetch `path` if the signed policy allows its canonical location and no
+/// symlink is involved. The authoritative check is the canonicalized path:
+/// non-canonical spellings of an allowlisted file (`/etc/./os-release`) are
+/// accepted, while a symlink — final component or parent — that resolves
+/// outside the allowlist is refused. The file is opened `O_NOFOLLOW` and read
+/// through the same descriptor, shrinking the check/use race window.
 pub fn fetch_file(policy: &PolicyBundle, path: &str) -> Result<FetchedFile, ActionError> {
-    if !policy.file_allowed(path) {
-        return Err(ActionError::PathDenied);
-    }
     let requested = Path::new(path);
-    let meta = std::fs::symlink_metadata(requested)?;
-    if meta.file_type().is_symlink() {
-        return Err(ActionError::SymlinkDenied);
+    let requested_allowed = policy.file_allowed(path);
+    // Resolve first so the policy decision is about the file actually read.
+    // A missing path surfaces as an I/O error when the spelling was
+    // allowlisted, and as PathDenied otherwise (fail closed, no fs probing).
+    let canonical = match std::fs::canonicalize(requested) {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(if requested_allowed {
+                ActionError::Io(e.to_string())
+            } else {
+                ActionError::PathDenied
+            });
+        }
+    };
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    if !policy.file_allowed(&canonical_str) {
+        return Err(if requested_allowed {
+            // Allowlisted spelling that resolves elsewhere: symlink escape.
+            ActionError::SymlinkDenied
+        } else {
+            ActionError::PathDenied
+        });
     }
+
+    let file = open_no_follow(requested)?;
+    let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(ActionError::NotAFile);
     }
-    // Canonicalize and re-check: catches symlinked parent directories that
-    // would escape the allowlisted subtree.
-    let canonical = std::fs::canonicalize(requested)?;
-    let canonical_str = canonical.to_string_lossy().to_string();
-    if canonical_str != path || !policy.file_allowed(&canonical_str) {
-        return Err(ActionError::SymlinkDenied);
-    }
-    let size = meta.len();
-    if size > MAX_FETCH_BYTES {
+    if meta.len() > MAX_FETCH_BYTES {
         return Err(ActionError::TooLarge {
-            size,
+            size: meta.len(),
             max: MAX_FETCH_BYTES,
         });
     }
-    let contents = std::fs::read(&canonical)?;
+    // Read through the opened descriptor (not the path) so a swapped path
+    // cannot redirect the read; still hard-capped.
+    let mut contents = Vec::new();
+    file.take(MAX_FETCH_BYTES + 1).read_to_end(&mut contents)?;
     if contents.len() as u64 > MAX_FETCH_BYTES {
         return Err(ActionError::TooLarge {
             size: contents.len() as u64,
@@ -84,18 +122,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn allowlisted_file_read() {
-        let dir = std::env::temp_dir().join(format!("fetch-{}", std::process::id()));
+    fn tmpdir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fetch-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn allowlisted_file_read() {
+        let dir = tmpdir("allow");
         let file = dir.join("os-release");
         std::fs::write(&file, b"NAME=Test\n").unwrap();
-        // Use canonical path so the test is stable on Windows (verbatim prefix).
-        let file = std::fs::canonicalize(&file).unwrap();
         let file_s = file.to_string_lossy().to_string();
         let p = policy(vec![&file_s]);
         let out = fetch_file(&p, &file_s).unwrap();
+        assert_eq!(out.contents, b"NAME=Test\n");
+        assert_eq!(out.path, file_s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_canonical_spelling_of_allowlisted_path_works() {
+        let dir = tmpdir("noncanon");
+        let file = dir.join("os-release");
+        std::fs::write(&file, b"NAME=Test\n").unwrap();
+        let file_s = file.to_string_lossy().to_string();
+        // "/./" segment resolves to the same canonical file.
+        let detoured = dir.join(".").join("os-release");
+        let detoured = detoured.to_string_lossy().to_string();
+        let p = policy(vec![&file_s]);
+        let out = fetch_file(&p, &detoured).unwrap();
+        assert_eq!(out.path, file_s);
         assert_eq!(out.contents, b"NAME=Test\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -110,16 +168,15 @@ mod tests {
     }
 
     #[test]
-    fn symlink_rejected() {
+    fn allowlisted_symlink_escape_rejected() {
         #[cfg(unix)]
         {
-            let dir = std::env::temp_dir().join(format!("fetch-sym-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let target = dir.join("secret");
-            std::fs::write(&target, b"secret").unwrap();
+            let dir = tmpdir("sym-escape");
+            let outside = dir.join("outside");
+            std::fs::write(&outside, b"secret").unwrap();
             let link = dir.join("link");
-            std::os::unix::fs::symlink(&target, &link).unwrap();
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            // Only the symlink spelling is allowlisted; its target is not.
             let p = policy(vec![&link.to_string_lossy()]);
             assert!(matches!(
                 fetch_file(&p, &link.to_string_lossy()),
@@ -127,5 +184,37 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn symlink_rejected() {
+        #[cfg(unix)]
+        {
+            let dir = tmpdir("sym");
+            let target = dir.join("secret");
+            std::fs::write(&target, b"secret").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            // Allowlist covers the whole dir so the canonical target is also
+            // allowed — the final-component symlink must still be refused.
+            let p = policy(vec![&format!("{}/*", dir.display())]);
+            assert!(matches!(
+                fetch_file(&p, &link.to_string_lossy()),
+                Err(ActionError::SymlinkDenied)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn missing_file_is_io_error() {
+        let dir = tmpdir("missing");
+        let missing = dir.join("nope");
+        let p = policy(vec![&missing.to_string_lossy()]);
+        assert!(matches!(
+            fetch_file(&p, &missing.to_string_lossy()),
+            Err(ActionError::Io(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
