@@ -136,24 +136,31 @@ mod tests {
 
     #[test]
     fn replay_detection_and_pruning() {
-        let dir = std::env::temp_dir().join(format!("seen-{}", std::process::id()));
+        let pid = std::process::id();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let job_id = format!("job-{pid}-{now}");
+        let nonce = format!("nonce-{pid}-{now}");
+        let dir = std::env::temp_dir().join(format!("seen-{pid}-{now}"));
         let path = dir.join("seen.json");
         let _ = std::fs::remove_dir_all(&dir);
 
         let mut set = SeenSet::open(&path).unwrap();
-        assert!(!set.contains_job("j1"));
-        set.record("j1", "n1", 1000);
-        assert!(set.contains_job("j1"));
-        assert!(set.contains_nonce("n1"));
+        assert!(!set.contains_job(&job_id));
+        set.record(&job_id, &nonce, now);
+        assert!(set.contains_job(&job_id));
+        assert!(set.contains_nonce(&nonce));
         set.commit().unwrap();
 
         // Reopen: replay protection survives restart.
         let mut set = SeenSet::open(&path).unwrap();
-        assert!(set.contains_job("j1"));
+        assert!(set.contains_job(&job_id));
 
         // Prune once retention has elapsed.
-        set.prune(1000 + REPLAY_RETENTION_GRACE_SECS + 1);
-        assert!(!set.contains_job("j1"));
+        set.prune(now + REPLAY_RETENTION_GRACE_SECS + 1);
+        assert!(!set.contains_job(&job_id));
         set.commit().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
