@@ -14,7 +14,7 @@ RUN rustup target add wasm32-unknown-unknown \
 # Build only the binaries needed for the lab.
 RUN cargo build --release -p api --features api/console-wasm -p ingest -p signer -p keyctl -p agent
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:13.8-slim AS runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates openssl curl jq \
  && rm -rf /var/lib/apt/lists/*
