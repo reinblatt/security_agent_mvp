@@ -43,14 +43,29 @@ pub struct PackageVersion {
     pub version: String,
 }
 
+/// One package whose installed state differs between the pre-patch snapshot
+/// and the post-apply inventory. `old_version`/`new_version` are `None` when
+/// the package was absent on that side (install vs removal).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageChange {
+    pub name: String,
+    pub old_version: Option<String>,
+    pub new_version: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapshotRecord {
     pub snapshot_id: String,
     pub created_at: i64,
     pub manager: PackageManager,
     pub packages: Vec<PackageVersion>,
-    /// Paths of config files captured for restore (best effort).
+    /// Config files captured for restore (best effort).
     pub configs: Vec<String>,
+    /// Packages actually changed by the apply step, recorded after the fact.
+    /// Empty for snapshots taken before this field existed or when the apply
+    /// step changed nothing; [`plan_rollback`] falls back to `packages` then.
+    #[serde(default)]
+    pub changed: Vec<PackageChange>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,6 +94,10 @@ impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError> {
         let out = std::process::Command::new(program)
             .args(args)
+            // The daemon runs without a TTY; never let package maintainer
+            // scripts block on interactive debconf/conffile prompts.
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .env("DEBCONF_NONINTERACTIVE_SEEN", "true")
             .output()
             .map_err(|e| ActionError::Command {
                 program: program.to_string(),
@@ -225,11 +244,9 @@ pub fn create_snapshot(
         manager,
         packages,
         configs: Vec::new(),
+        changed: Vec::new(),
     };
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{}.json", record.snapshot_id));
-    let data = serde_json::to_vec_pretty(&record).map_err(|e| ActionError::Io(e.to_string()))?;
-    write_private(&path, &data)?;
+    save_snapshot(dir, &record)?;
     Ok(record)
 }
 
@@ -251,37 +268,146 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), ActionError> {
     Ok(())
 }
 
-/// Plan the downgrade/restore commands for a snapshot.
-pub fn plan_rollback(snapshot: &SnapshotRecord) -> Vec<CommandSpec> {
-    match snapshot.manager {
-        PackageManager::Apt => {
-            let mut args = apt_safe_opts();
-            args.push("-y".into());
-            args.push("install".into());
-            args.push("--allow-downgrades".into());
-            for pkg in &snapshot.packages {
-                if !pkg.version.is_empty() {
-                    args.push(format!("{}={}", pkg.name, pkg.version));
-                }
-            }
-            vec![CommandSpec {
-                program: "apt-get".into(),
-                args,
-            }]
-        }
-        PackageManager::Dnf => {
-            let mut args = vec!["-y".to_string(), "downgrade".to_string()];
-            for pkg in &snapshot.packages {
-                if !pkg.version.is_empty() {
-                    args.push(format!("{}-{}", pkg.name, pkg.version));
-                }
-            }
-            vec![CommandSpec {
-                program: "dnf".into(),
-                args,
-            }]
+/// Diff two installed-package inventories into the set of changes a rollback
+/// must undo. Order follows `before` then new installs in `after` order.
+pub fn diff_packages(before: &[PackageVersion], after: &[PackageVersion]) -> Vec<PackageChange> {
+    let mut changes = Vec::new();
+    for old in before {
+        match after.iter().find(|p| p.name == old.name) {
+            Some(new) if new.version != old.version => changes.push(PackageChange {
+                name: old.name.clone(),
+                old_version: Some(old.version.clone()),
+                new_version: Some(new.version.clone()),
+            }),
+            Some(_) => {}
+            None => changes.push(PackageChange {
+                name: old.name.clone(),
+                old_version: Some(old.version.clone()),
+                new_version: None,
+            }),
         }
     }
+    for new in after {
+        if !before.iter().any(|p| p.name == new.name) {
+            changes.push(PackageChange {
+                name: new.name.clone(),
+                old_version: None,
+                new_version: Some(new.version.clone()),
+            });
+        }
+    }
+    changes
+}
+
+/// Persist (or update) a snapshot record under `dir`.
+fn save_snapshot(dir: &Path, record: &SnapshotRecord) -> Result<(), ActionError> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.json", record.snapshot_id));
+    let data = serde_json::to_vec_pretty(record).map_err(|e| ActionError::Io(e.to_string()))?;
+    write_private(&path, &data)
+}
+
+/// Plan the downgrade/restore commands for a snapshot. When the apply step
+/// recorded `changed`, only those packages are touched — pinning every
+/// installed package to its pre-patch version fails as soon as any old
+/// version leaves the repository. Snapshots without `changed` (legacy)
+/// fall back to the full package list.
+pub fn plan_rollback(snapshot: &SnapshotRecord) -> Vec<CommandSpec> {
+    let changed = if snapshot.changed.is_empty() {
+        snapshot
+            .packages
+            .iter()
+            .map(|p| PackageChange {
+                name: p.name.clone(),
+                old_version: if p.version.is_empty() {
+                    None
+                } else {
+                    Some(p.version.clone())
+                },
+                new_version: None,
+            })
+            .collect::<Vec<_>>()
+    } else {
+        snapshot.changed.clone()
+    };
+    // Packages to restore to their old version (or reinstall if removed)
+    // versus packages that were newly installed and must be removed.
+    let restore: Vec<&PackageChange> = changed.iter().filter(|c| c.old_version.is_some()).collect();
+    let remove: Vec<&PackageChange> = changed.iter().filter(|c| c.old_version.is_none()).collect();
+    let mut specs = Vec::new();
+    match snapshot.manager {
+        PackageManager::Apt => {
+            if !restore.is_empty() {
+                let mut args = apt_safe_opts();
+                args.push("-y".into());
+                args.push("install".into());
+                args.push("--allow-downgrades".into());
+                for c in &restore {
+                    args.push(format!(
+                        "{}={}",
+                        c.name,
+                        c.old_version.as_deref().unwrap_or("")
+                    ));
+                }
+                specs.push(CommandSpec {
+                    program: "apt-get".into(),
+                    args,
+                });
+            }
+            if !remove.is_empty() {
+                let mut args = apt_safe_opts();
+                args.push("-y".into());
+                args.push("remove".into());
+                args.extend(remove.iter().map(|c| c.name.clone()));
+                specs.push(CommandSpec {
+                    program: "apt-get".into(),
+                    args,
+                });
+            }
+        }
+        PackageManager::Dnf => {
+            if !restore.is_empty() {
+                let mut args = vec!["-y".to_string(), "downgrade".to_string()];
+                for c in &restore {
+                    args.push(format!(
+                        "{}-{}",
+                        c.name,
+                        c.old_version.as_deref().unwrap_or("")
+                    ));
+                }
+                specs.push(CommandSpec {
+                    program: "dnf".into(),
+                    args,
+                });
+            }
+            if !remove.is_empty() {
+                let mut args = vec!["-y".to_string(), "remove".to_string()];
+                args.extend(remove.iter().map(|c| c.name.clone()));
+                specs.push(CommandSpec {
+                    program: "dnf".into(),
+                    args,
+                });
+            }
+        }
+    }
+    specs
+}
+
+/// Re-inventory after the apply step and persist the changed-package set into
+/// the snapshot so [`plan_rollback`] (and a later `rollback_patch` job) only
+/// touches what actually changed.
+fn record_changes(
+    runner: &dyn CommandRunner,
+    manager: PackageManager,
+    dir: &Path,
+    snapshot: &mut SnapshotRecord,
+) -> Result<(), ActionError> {
+    let after = list_installed(runner, manager)?;
+    snapshot.changed = diff_packages(&snapshot.packages, &after);
+    if !snapshot.changed.is_empty() {
+        save_snapshot(dir, snapshot)?;
+    }
+    Ok(())
 }
 
 fn health_ok(runner: &dyn CommandRunner, services: &[String]) -> bool {
@@ -331,11 +457,12 @@ pub fn apply_packages_with_rollback(
             return Err(ActionError::UnsafeToken(pkg.clone()));
         }
     }
-    let snapshot = create_snapshot(runner, manager, snapshot_dir)?;
+    let mut snapshot = create_snapshot(runner, manager, snapshot_dir)?;
     let commands = plan(manager, PatchScope::Security, Some(packages));
     for cmd in &commands {
         runner.run(&cmd.program, &cmd.args)?;
     }
+    record_changes(runner, manager, snapshot_dir, &mut snapshot)?;
     let ok = health_ok(runner, health_services);
     let mut rolled_back = false;
     if !ok {
@@ -380,11 +507,12 @@ pub fn apply_with_rollback(
             "patch scope not allowed: {scope:?}"
         )));
     }
-    let snapshot = create_snapshot(runner, manager, snapshot_dir)?;
+    let mut snapshot = create_snapshot(runner, manager, snapshot_dir)?;
     let commands = plan(manager, scope, None);
     for cmd in &commands {
         runner.run(&cmd.program, &cmd.args)?;
     }
+    record_changes(runner, manager, snapshot_dir, &mut snapshot)?;
     let ok = health_ok(runner, health_services);
     let mut rolled_back = false;
     if !ok {
@@ -528,6 +656,81 @@ mod tests {
         assert!(install.1.iter().any(|a| a == "openssl"));
         assert!(install.1.iter().any(|a| a == "curl"));
         assert!(install.1.iter().any(|a| a == "--only-upgrade"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// dpkg-query answers differ between the pre-apply snapshot and the
+    /// post-apply re-inventory, simulating a real upgrade + new install.
+    struct ChangingRunner {
+        calls: RefCell<Vec<(String, Vec<String>)>>,
+        dpkg_calls: std::cell::Cell<usize>,
+    }
+
+    impl CommandRunner for ChangingRunner {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, ActionError> {
+            self.calls
+                .borrow_mut()
+                .push((program.to_string(), args.to_vec()));
+            match program {
+                "dpkg-query" => {
+                    let n = self.dpkg_calls.get();
+                    self.dpkg_calls.set(n + 1);
+                    Ok(if n == 0 {
+                        "nginx 1.0\nother 9.9\n".into()
+                    } else {
+                        "nginx 2.0\nother 9.9\ncurl 1.0\n".into()
+                    })
+                }
+                "systemctl" => Ok("failed\n".into()),
+                _ => Ok(String::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn rollback_only_touches_changed_packages() {
+        let dir = std::env::temp_dir().join(format!("patch-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = ChangingRunner {
+            calls: RefCell::new(Vec::new()),
+            dpkg_calls: std::cell::Cell::new(0),
+        };
+        let policy = PolicyBundle {
+            version: 1,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![],
+            allowed_packages: vec![],
+        };
+        let pkgs = vec!["nginx".to_string(), "curl".to_string()];
+        let report = apply_packages_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            &pkgs,
+            &dir,
+            &["must-fail.service".to_string()],
+        )
+        .unwrap();
+        assert!(report.rolled_back);
+
+        let calls = runner.calls.borrow();
+        // Downgrade pin covers only the upgraded package at its old version.
+        let restore = calls
+            .iter()
+            .find(|(p, a)| p == "apt-get" && a.iter().any(|x| x == "--allow-downgrades"))
+            .expect("expected downgrade command");
+        assert!(restore.1.iter().any(|a| a == "nginx=1.0"));
+        assert!(!restore.1.iter().any(|a| a.contains("other=")));
+        // The newly installed package is removed, not pinned.
+        let remove = calls
+            .iter()
+            .find(|(p, a)| p == "apt-get" && a.iter().any(|x| x == "remove"))
+            .expect("expected remove command");
+        assert!(remove.1.iter().any(|a| a == "curl"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

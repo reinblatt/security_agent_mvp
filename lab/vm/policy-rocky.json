@@ -1,0 +1,1 @@
+{"version": 1, "tenant_id": "tenant-a", "env": "prod", "allowed_actions": ["diagnose_host", "fetch_file", "inventory", "vuln_assess", "patch_host", "apply_patch", "rollback_patch", "restart_service", "deploy_upatch"], "allowed_services": ["sshd"], "allowed_files": ["/etc/os-release", "/var/log/*"], "allowed_patch_scopes": ["security", "all"], "allowed_packages": []}

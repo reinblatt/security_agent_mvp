@@ -1,0 +1,7 @@
+{
+  "approver_id": "alice",
+  "key_id": "0843797bd7cd2ebb",
+  "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAA",
+  "client_data_json": "eyJjaGFsbGVuZ2UiOiIyeW9WMXJrZUQwd1pUcE1KRnJuX1VBdEF2SVBmelFVT3hUa1RMT0lWQndJIiwib3JpZ2luIjoiaHR0cDovL2xvY2FsaG9zdDo4MDgwIiwidHlwZSI6IndlYmF1dGhuLmdldCJ9",
+  "signature": "lIuBjovbZw3cR7tNKA1glPIt1VOCDr7q_cl_rzsV8mLbjSwJpccurAvQ6cBpqLo5ZZMBkwIvN-WnI9H5xRLSDw"
+}
