@@ -35,3 +35,4 @@ pub use rbac::{Permission, Rbac, RbacError};
 pub use rbac::Grant;
 pub use service::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
 pub use store::{ApiStore, AuditEvent, MemoryStore, PgStore};
+pub use http::{ApiKey, ApiKeyRegistry};

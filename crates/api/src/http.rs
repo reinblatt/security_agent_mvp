@@ -20,8 +20,8 @@ use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -649,6 +649,47 @@ mod tests {
 
     fn ai_header() -> String {
         json!({"kind": "ai_agent", "id": "ai-1"}).to_string()
+    }
+
+    #[test]
+    fn api_key_auth_binds_principal_and_tenant() {
+        let key = "test-api-key";
+        let digest = hex::encode(Sha256::digest(key.as_bytes()));
+        let state = ApiState {
+            service: ApiService::new("https://console.example", 1, 1),
+            signer: Arc::new(Client::new()),
+            signer_url: "http://127.0.0.1:1".into(),
+            lab_auth: false,
+            api_keys: Some(ApiKeyRegistry {
+                keys: vec![ApiKey {
+                    key_sha256: digest,
+                    principal: Principal {
+                        kind: PrincipalKind::AiAgent,
+                        id: "ai-api".into(),
+                    },
+                    tenants: vec!["tenant-a".into()],
+                }],
+            }),
+        };
+        let headers = HeaderMap::from_iter([
+            (
+                header::AUTHORIZATION,
+                "Bearer test-api-key".parse().unwrap(),
+            ),
+            ("x-safe-tenant", "tenant-a".parse().unwrap()),
+        ]);
+        let (principal, tenant) = authenticated_context(&headers, &state).unwrap();
+        assert_eq!(principal.id, "ai-api");
+        assert_eq!(tenant, "tenant-a");
+
+        let wrong_tenant = HeaderMap::from_iter([
+            (
+                header::AUTHORIZATION,
+                "Bearer test-api-key".parse().unwrap(),
+            ),
+            ("x-safe-tenant", "tenant-b".parse().unwrap()),
+        ]);
+        assert!(authenticated_context(&wrong_tenant, &state).is_err());
     }
 
     #[tokio::test]

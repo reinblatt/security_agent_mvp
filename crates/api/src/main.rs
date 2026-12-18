@@ -1,5 +1,5 @@
-use api::{ApiService, ApiState, ApiStore, MemoryStore, Permission, PgStore};
 use api::ApiKeyRegistry;
+use api::{ApiService, ApiState, ApiStore, MemoryStore, Permission, PgStore};
 use axum::Router;
 use proto::{Action, Principal, PrincipalKind};
 use reqwest::Client;
