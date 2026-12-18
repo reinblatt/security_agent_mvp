@@ -259,10 +259,23 @@ async fn vuln_assess(
     })))
 }
 
+fn tenant(headers: &HeaderMap, state: &ApiState) -> Result<String, HttpError> {
+    if !state.lab_auth {
+        return Err(HttpError::Unauthorized);
+    }
+    headers
+        .get("x-safe-tenant")
+        .ok_or(HttpError::Unauthorized)?
+        .to_str()
+        .map(str::to_string)
+        .map_err(|_| HttpError::Unauthorized)
+}
+
 fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
     if !state.lab_auth {
         return Err(HttpError::Unauthorized);
     }
+    let _ = tenant(headers, state)?;
     let raw = headers
         .get("x-safe-principal")
         .ok_or(HttpError::Unauthorized)?
@@ -290,6 +303,12 @@ async fn propose_tool(
 ) -> Result<Json<ProposeResponse>, HttpError> {
     // Identity comes from the authenticated context, never from the JSON body.
     let requested_by = principal(&headers, &state)?;
+    let authenticated_tenant = tenant(&headers, &state)?;
+    if authenticated_tenant != call.tenant_id {
+        return Err(HttpError::Api(ApiError::BadRequest(
+            "authenticated tenant does not match request tenant".into(),
+        )));
+    }
     let resp = state
         .service
         .propose(
@@ -320,6 +339,11 @@ async fn get_job(
         .ok_or(HttpError::Api(ApiError::BadRequest(
             "tenant_id is required".into(),
         )))?;
+    if tenant(&headers, &state)? != *tenant_id {
+        return Err(HttpError::Api(ApiError::BadRequest(
+            "authenticated tenant does not match request tenant".into(),
+        )));
+    }
     let rec = state
         .service
         .get_job_for_tenant(&id, tenant_id)
@@ -520,6 +544,15 @@ mod tests {
         let mut req = Request::builder().uri(uri);
         if let Some(p) = principal {
             req = req.header("x-safe-principal", p);
+            let tenant_id = uri
+                .split('?')
+                .nth(1)
+                .and_then(|q| {
+                    q.split('&')
+                        .find_map(|part| part.strip_prefix("tenant_id="))
+                })
+                .unwrap_or("t1");
+            req = req.header("x-safe-tenant", tenant_id);
         }
         let resp = app
             .clone()
@@ -544,6 +577,7 @@ mod tests {
             .header("content-type", "application/json");
         if let Some(p) = principal {
             req = req.header("x-safe-principal", p);
+            req = req.header("x-safe-tenant", "t1");
         }
         let resp = app
             .clone()

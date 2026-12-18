@@ -153,9 +153,10 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   tooling).
 - `crates/api` (Phase 4/5): Axum HTTP routes, MCP tool catalog/proposal routes,
   console routes, in-memory and PostgreSQL stores, migrations, and signer HTTP
-  client wiring are implemented. The lab-only principal header and memory store
-  are usable, but production SSO/API-key/session identity, tenant-scoped PostgreSQL
-  acceptance, internal signer mTLS, and an HTTP NVD seed ingestion endpoint remain.
+  client wiring are implemented, including optional signer mTLS configuration.
+  The lab-only principal header and memory store are usable, but production
+  SSO/API-key/session identity, tenant-scoped PostgreSQL acceptance, and an HTTP
+  NVD seed ingestion endpoint remain.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but
@@ -186,10 +187,16 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   migrations created the expected tables, a job survived API restart, and the
   record remained readable. The lab Compose database URL now uses the configured
   `postgres` account instead of a nonexistent `api` account.
+- The API↔signer mTLS path was exercised with a lab CA: the signer accepted a
+  valid client certificate and rejected requests without a client certificate.
+  The API process started with matching signer CA/client credentials. Plain HTTP
+  remains available when TLS variables are unset.
 - MCP job reads and console/challenge/approval routes require a `tenant_id`
   parameter and enforce it against the stored job. This is tenant isolation at
-  the HTTP/domain boundary; production identity must still bind authenticated
-  principals to authorized tenants rather than relying on lab-header identity.
+  the HTTP/domain boundary. Lab identity additionally requires `x-safe-tenant`
+  and rejects requests whose authenticated tenant differs from the job/request
+  tenant. Production SSO/API-key/session identity is still the integration
+  boundary and must not rely on these lab headers.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
   inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
   remain VM-gated.
