@@ -23,9 +23,10 @@ where
 {
     match fetch().await {
         Ok(updated) => {
-            if let Ok(mut current) = jwks.write() {
-                *current = updated;
-            }
+            let mut current = jwks
+                .write()
+                .map_err(|_| "oidc jwks lock poisoned".to_string())?;
+            *current = updated;
             Ok(())
         }
         Err(error) => Err(error),
@@ -90,5 +91,17 @@ mod tests {
         assert_eq!(set.read().unwrap().keys.len(), 1);
         let _ = refresh_jwks_once(&set, || async { Ok(jwks(EMPTY)) }).await;
         assert!(set.read().unwrap().keys.is_empty());
+    }
+
+    #[tokio::test]
+    async fn successful_refresh_reports_poisoned_lock() {
+        let set = RwLock::new(jwks(ONE_KEY));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = set.write().unwrap();
+            panic!("poison lock");
+        }));
+
+        let result = refresh_jwks_once(&set, || async { Ok(jwks(EMPTY)) }).await;
+        assert_eq!(result, Err("oidc jwks lock poisoned".to_string()));
     }
 }

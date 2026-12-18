@@ -242,9 +242,10 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   `preferred_username`, `tenant`, and `kind` claims; JWK algorithm binding and
   symmetric-key rejection are enforced. The JWKS cache refreshes periodically
   (`OIDC_JWKS_REFRESH_SECS`, default 300s) through `api::jwks`; a failed fetch
-  retains the previous key set (unit-tested). API startup fails closed unless
-  exactly one identity mode is configured. Tenant-scoped PostgreSQL acceptance
-  remains.
+  retains the previous key set (unit-tested), and lock-update failures are
+  reported rather than treated as successful refreshes. API startup fails closed
+  unless exactly one identity mode is configured. Tenant-scoped PostgreSQL
+  acceptance remains.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but

@@ -65,6 +65,8 @@ test counts.
     - [x] Periodic startup-configured JWKS refresh (`OIDC_JWKS_REFRESH_SECS`)
       via `api::jwks::spawn_jwks_refresh`; failed fetches retain the old key
       set (`jwks::tests::*`)
+    - [x] Refresh update failure is explicit when the shared JWKS lock is
+      poisoned (unit-tested by `jwks::tests::successful_refresh_reports_poisoned_lock`)
     - [ ] Refresh/rekey live acceptance
   - [ ] Internal signer API mTLS end-to-end compose acceptance
 - [~] Phase 5 — WebAuthn approvals
