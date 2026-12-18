@@ -557,7 +557,7 @@ mod tests {
 
     use crypto::HybridSecretKey;
     use proto::audit::{encode_entry_sigs, EntrySig, GENESIS_HASH as AUDIT_GENESIS};
-    use proto::{AuditUpload, SigAlgorithm};
+    use proto::AuditUpload;
 
     fn audit_identity() -> (HybridSecretKey, String, String) {
         let key = HybridSecretKey::generate();
@@ -634,10 +634,13 @@ mod tests {
         let e2 = signed_audit_entry(&key, 2, &hex::encode(e1.entry_hash()), "A1");
 
         let n = svc
-            .record_audit(&id, AuditUpload {
-                agent_id: "A1".into(),
-                entries: vec![e1, e2],
-            })
+            .record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A1".into(),
+                    entries: vec![e1, e2],
+                },
+            )
             .unwrap();
         assert_eq!(n, 2);
         assert_eq!(svc.audit_entries("A1").len(), 2);
@@ -645,10 +648,13 @@ mod tests {
         // A continuation batch links to the stored head (entry 2's hash).
         let e2_hash = hex::encode(svc.audit_entries("A1")[1].entry_hash());
         let n = svc
-            .record_audit(&id, AuditUpload {
-                agent_id: "A1".into(),
-                entries: vec![signed_audit_entry(&key, 3, &e2_hash, "A1")],
-            })
+            .record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A1".into(),
+                    entries: vec![signed_audit_entry(&key, 3, &e2_hash, "A1")],
+                },
+            )
             .unwrap();
         assert_eq!(n, 1);
         assert_eq!(svc.audit_entries("A1").len(), 3);
@@ -659,29 +665,38 @@ mod tests {
         let (mut svc, key, id) = audit_service();
         let e1 = signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1");
         let mut e2 = signed_audit_entry(&key, 2, &hex::encode(e1.entry_hash()), "A1");
-        svc.record_audit(&id, AuditUpload {
-            agent_id: "A1".into(),
-            entries: vec![e1.clone()],
-        })
+        svc.record_audit(
+            &id,
+            AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e1.clone()],
+            },
+        )
         .unwrap();
 
         // Edited decision invalidates the signature.
         e2.decision = "refused".into();
         let err = svc
-            .record_audit(&id, AuditUpload {
-                agent_id: "A1".into(),
-                entries: vec![e2.clone()],
-            })
+            .record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A1".into(),
+                    entries: vec![e2.clone()],
+                },
+            )
             .unwrap_err();
         assert!(matches!(err, IngestError::AuditRejected(_)));
 
         // Re-signed but skipping seq 2 leaves a gap against the head.
         let e3 = signed_audit_entry(&key, 3, &hex::encode(e2.entry_hash()), "A1");
         let err = svc
-            .record_audit(&id, AuditUpload {
-                agent_id: "A1".into(),
-                entries: vec![e3],
-            })
+            .record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A1".into(),
+                    entries: vec![e3],
+                },
+            )
             .unwrap_err();
         assert!(matches!(err, IngestError::AuditRejected(_)));
         assert_eq!(svc.audit_entries("A1").len(), 1);
@@ -694,10 +709,13 @@ mod tests {
 
         // Body agent_id must match the mTLS-derived identity.
         let err = svc
-            .record_audit(&id, AuditUpload {
-                agent_id: "A2".into(),
-                entries: vec![e.clone()],
-            })
+            .record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A2".into(),
+                    entries: vec![e.clone()],
+                },
+            )
             .unwrap_err();
         assert_eq!(err, IngestError::IdentityMismatch);
 
@@ -721,10 +739,13 @@ mod tests {
         };
         let eb = signed_audit_entry(&key, 1, AUDIT_GENESIS, "B1");
         let err = svc
-            .record_audit(&id_b, AuditUpload {
-                agent_id: "B1".into(),
-                entries: vec![eb],
-            })
+            .record_audit(
+                &id_b,
+                AuditUpload {
+                    agent_id: "B1".into(),
+                    entries: vec![eb],
+                },
+            )
             .unwrap_err();
         assert!(matches!(
             err,

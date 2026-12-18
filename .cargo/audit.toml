@@ -1,0 +1,18 @@
+# cargo-audit configuration.
+#
+# Ignored advisories below are for crates that are present in Cargo.lock only
+# as *optional* sqlx backend dependencies. The workspace enables sqlx's
+# `postgres` feature exclusively (`runtime-tokio-rustls`, `postgres`, `json`,
+# `migrate`, `macros`); `sqlx-mysql` and `sqlx-sqlite` are never compiled, so
+# `rsa 0.9.10` (via sqlx-mysql) and `libsqlite3-sys` (via sqlx-sqlite) cannot
+# execute in any build we ship. Revisit if sqlx features change.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2023-0071 — rsa 0.9.10 Marvin timing sidechannel; only reached
+    # through sqlx-mysql, which is not an enabled feature.
+    "RUSTSEC-2023-0071",
+    # RUSTSEC-2026-0459 — libsqlite3-sys bundled C SQLite CVE; only reached
+    # through sqlx-sqlite, which is not an enabled feature.
+    "RUSTSEC-2026-0459",
+]

@@ -758,9 +758,12 @@ fn accepted_job_commits_seen_set_before_returning() {
     let dir = unique("seen-commit");
     let seen_path = dir.join("seen.json");
     let seen = agent::SeenSet::open(&seen_path).unwrap();
-    let audit =
-        agent::AuditLog::open(dir.join("audit.log"), f.agent_id.clone(), f.agent_key.clone())
-            .unwrap();
+    let audit = agent::AuditLog::open(
+        dir.join("audit.log"),
+        f.agent_id.clone(),
+        f.agent_key.clone(),
+    )
+    .unwrap();
     let config = agent::AgentConfig {
         agent_id: f.agent_id.clone(),
         tenant_id: TENANT.into(),

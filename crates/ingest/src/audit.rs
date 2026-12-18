@@ -46,8 +46,7 @@ pub fn identity_key(record: &pki::EnrollmentRecord) -> Result<HybridPublicKey, A
     }
     let ed_bytes =
         hex::decode(&record.identity_ed25519).map_err(|_| AuditReject::BadIdentityKey)?;
-    let ml_bytes =
-        hex::decode(&record.identity_ml_dsa).map_err(|_| AuditReject::BadIdentityKey)?;
+    let ml_bytes = hex::decode(&record.identity_ml_dsa).map_err(|_| AuditReject::BadIdentityKey)?;
     let ed25519 =
         Ed25519PublicKey::from_bytes(&ed_bytes).map_err(|_| AuditReject::BadIdentityKey)?;
     let ml_dsa =
@@ -137,7 +136,6 @@ mod tests {
     use super::*;
     use crypto::HybridSecretKey;
     use proto::audit::{encode_entry_sigs, EntrySig};
-    use proto::SigAlgorithm;
 
     fn signed_entry(key: &HybridSecretKey, seq: u64, prev: &str, agent: &str) -> AuditEntry {
         let mut e = AuditEntry {
@@ -258,21 +256,24 @@ mod tests {
         );
         let big = upload(
             "A1",
-            vec![AuditEntry {
-                seq: 0,
-                prev_hash: String::new(),
-                time: 0,
-                agent_id: "A1".into(),
-                job_id: String::new(),
-                action: String::new(),
-                decision: String::new(),
-                reason: None,
-                requested_by: String::new(),
-                on_behalf_of: None,
-                approvers: vec![],
-                result_digest: None,
-                sig: String::new(),
-            }; proto::audit::MAX_AUDIT_BATCH + 1],
+            vec![
+                AuditEntry {
+                    seq: 0,
+                    prev_hash: String::new(),
+                    time: 0,
+                    agent_id: "A1".into(),
+                    job_id: String::new(),
+                    action: String::new(),
+                    decision: String::new(),
+                    reason: None,
+                    requested_by: String::new(),
+                    on_behalf_of: None,
+                    approvers: vec![],
+                    result_digest: None,
+                    sig: String::new(),
+                };
+                proto::audit::MAX_AUDIT_BATCH + 1
+            ],
         );
         assert!(matches!(
             verify_batch(&big, &public, 1, GENESIS_HASH),

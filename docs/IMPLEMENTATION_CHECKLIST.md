@@ -19,7 +19,8 @@ test counts.
   - [x] Workspace builds and `cargo test --workspace` passes
   - [x] `cargo fmt --check` passes
   - [x] `cargo clippy --workspace --all-targets -- -D warnings` passes
-  - [ ] Cargo deny/audit CI gates are fully established
+  - [x] Cargo deny/audit CI gates are fully established (`deny.toml` +
+    `.cargo/audit.toml`; `cargo deny check` and `cargo audit` green locally)
 - [x] Phase 1 — proto, signing, trust, agent acceptance core
   - [x] Envelope/JobBody canonical bytes and typed params
   - [x] Agent ordered acceptance, replay, and audit units
@@ -43,7 +44,9 @@ test counts.
   - [ ] SSO/OIDC production integration and tenant membership authority
   - [~] JWKS refresh/rekey support
     - [x] Periodic startup-configured JWKS refresh (`OIDC_JWKS_REFRESH_SECS`)
-    - [ ] Refresh/rekey live acceptance and failure-retains-old-set test
+      via `api::jwks::spawn_jwks_refresh`; failed fetches retain the old key
+      set (`jwks::tests::*`)
+    - [ ] Refresh/rekey live acceptance
   - [ ] Internal signer API mTLS end-to-end compose acceptance
 - [~] Phase 5 — WebAuthn approvals
   - [x] Domain/assertion verification paths and compromise drill units
@@ -91,8 +94,11 @@ test counts.
   - [ ] apt/dnf patch success
   - [ ] Failed-health rollback restores prior state and exact changes
   - [ ] Canary bad-build halt/rollback
-- [ ] Audit
-  - [ ] Ingest detects deleting/editing an agent audit entry
+- [~] Audit
+  - [x] Ingest detects deleting/editing an agent audit entry — `POST
+    /agent/audit` re-verifies seq/prev_hash linkage and hybrid signatures
+    against the enrollment-bound identity key before storing; agent daemon
+    uploads entries each poll with a persisted cursor
   - [ ] Every job attributed end-to-end
   - [ ] Idle agent RSS < 20 MB
 

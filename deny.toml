@@ -1,11 +1,19 @@
-# cargo-deny configuration — license, ban, and source checks.
-# `cargo audit` handles the RustSec advisory DB separately in CI.
+# cargo-deny configuration — advisory, license, ban, and source checks.
+# `cargo audit` (via .cargo/audit.toml) runs the same RustSec DB in CI.
 
 [graph]
 all-features = true
 
 [output]
 feature-depth = 1
+
+[advisories]
+ignore = [
+    {
+        id = "RUSTSEC-2025-0134",
+        reason = "rustls-pemfile unmaintained upstream; thin wrapper over rustls-pki-types, migration tracked separately",
+    },
+]
 
 [licenses]
 version = 2
@@ -17,13 +25,11 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
-    "Unicode-DFS-2016",
     "Unicode-3.0",
     "Zlib",
-    "MPL-2.0",
     "CC0-1.0",
-    "0BSD",
     "BSL-1.0",
+    "CDLA-Permissive-2.0",
 ]
 exceptions = []
 

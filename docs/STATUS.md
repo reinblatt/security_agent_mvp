@@ -5,8 +5,10 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 182 passing (`cargo test --workspace`)
+**Workspace tests:** 195 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
+**Supply-chain gates:** `cargo deny check` and `cargo audit` exit 0
+(`deny.toml`, `.cargo/audit.toml`)
 
 This file records what is actually implemented and verified versus what is
 scaffolded and still requires the Docker/VM lab. It is intentionally conservative:
@@ -155,9 +157,15 @@ Total workspace tests: **182** (`cargo test --workspace`).
 ### `ingest` — mTLS server and agent-facing handlers (§7, §8)
 - TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth
   for `/enroll`; requires `X25519MLKEM768` as preferred KEX.
-- Minimal HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`; identity for
-  mTLS routes derived only from verified client-cert SPIFFE SAN.
-- Tests: 4 unit + 3 transport handshake + 1 HTTP integration.
+- HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`, `/agent/result`,
+  `/agent/audit`; identity for mTLS routes derived only from verified
+  client-cert SPIFFE SAN. `POST /agent/audit` (§13) re-verifies each batch's
+  sequence/`prev_hash` linkage and hybrid signatures against the
+  enrollment-bound audit identity key before storing — edited or deleted
+  entries are rejected. The agent daemon uploads new entries every poll with
+  a persisted `audit-upload.seq` cursor.
+- Tests: 14 lib (incl. audit chain/tamper/binding) + 3 transport handshake +
+  2 HTTP integration.
 
 ### `agent` — mTLS transport/client (§7)
 - Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,
@@ -182,8 +190,11 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   validates the registry and provisions configured permissions. Generic
   OIDC/JWT support verifies issuer, audience, expiry and JWKS `kid`, with
   `preferred_username`, `tenant`, and `kind` claims; JWK algorithm binding and
-  symmetric-key rejection are enforced. API startup fails closed unless exactly
-  one identity mode is configured. Tenant-scoped PostgreSQL acceptance remains.
+  symmetric-key rejection are enforced. The JWKS cache refreshes periodically
+  (`OIDC_JWKS_REFRESH_SECS`, default 300s) through `api::jwks`; a failed fetch
+  retains the previous key set (unit-tested). API startup fails closed unless
+  exactly one identity mode is configured. Tenant-scoped PostgreSQL acceptance
+  remains.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but
@@ -193,6 +204,18 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - Not yet: `tough`-based artifact fetching (custom verifier now; `tough` later),
   real WASM sandbox (stub only), WebAuthn end-to-end against a real authenticator,
   VM snapshot rollback, binary self-update flow.
+
+## Supply-chain gates
+
+- `deny.toml` + `.cargo/audit.toml` drive `cargo deny check` and `cargo audit`
+  in CI. Advisories reachable only through sqlx's *disabled* optional backends
+  (`rsa` via mysql, `libsqlite3-sys` via sqlite) are ignored with documented
+  justification in `.cargo/audit.toml`; `rustls-pemfile`'s unmaintained notice
+  is ignored pending migration to `rustls-pki-types` `PemObject`.
+- Dependency refresh (post-audit): `wasmtime` 36.0.19 → 36.0.25 (clears 10+
+  RustSec advisories), `ed25519-dalek` 2 → 3, `p256` 0.13 → 0.14,
+  `jsonwebtoken` 10 → 12 (clears `rsa`/`curve25519-dalek`/`crypto-bigint`
+  advisories), `rand` 0.8 → 0.10 (`OsRng` → `rand::rng()`).
 
 ## Lab validation
 

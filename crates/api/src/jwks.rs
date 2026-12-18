@@ -48,7 +48,7 @@ where
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
-            if let Err(error) = refresh_jwks_once(jwks.as_ref(), || fetch()).await {
+            if let Err(error) = refresh_jwks_once(jwks.as_ref(), &mut fetch).await {
                 eprintln!("refresh oidc jwks: {error}");
             }
         }
@@ -64,14 +64,13 @@ mod tests {
     }
 
     const EMPTY: &str = r#"{"keys":[]}"#;
-    const ONE_KEY: &str =
-        r#"{"keys":[{"kty":"oct","k":"c2VjcmV0","kid":"k1","alg":"HS256"}]}"#;
+    const ONE_KEY: &str = r#"{"keys":[{"kty":"oct","k":"c2VjcmV0","kid":"k1","alg":"HS256"}]}"#;
 
     #[tokio::test]
     async fn failed_refresh_retains_existing_key_set() {
         let set = RwLock::new(jwks(ONE_KEY));
-        let result = refresh_jwks_once(&set, || async { Err("jwks endpoint down".to_string()) })
-            .await;
+        let result =
+            refresh_jwks_once(&set, || async { Err("jwks endpoint down".to_string()) }).await;
         assert!(result.is_err());
         assert_eq!(set.read().unwrap().keys.len(), 1);
     }

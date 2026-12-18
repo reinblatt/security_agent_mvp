@@ -74,7 +74,7 @@ pub struct Ed25519PublicKey(Ed25519VerifyingKey);
 
 impl Ed25519SecretKey {
     pub fn generate() -> Self {
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = rand::rng();
         Self(Ed25519SigningKey::generate(&mut rng))
     }
 
