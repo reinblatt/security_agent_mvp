@@ -28,6 +28,7 @@ jsonwebtoken.workspace = true
 
 [dev-dependencies]
 tower = "0.5"
+pem = "3"
 [features]
 # Serve the console WASM decoder. Requires crates/console/console.wasm to be
 # built first: cargo build -p console --target wasm32-unknown-unknown --release

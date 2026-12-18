@@ -51,11 +51,9 @@ pub struct OidcConfig {
 #[derive(Clone, Debug, Deserialize)]
 struct OidcClaims {
     preferred_username: String,
-    #[allow(dead_code)]
     sub: String,
     tenant: String,
     kind: Option<String>,
-    #[allow(dead_code)]
     exp: u64,
 }
 
