@@ -442,9 +442,8 @@ pub fn forge_approval(
     out: &Path,
 ) -> Result<proto::Approval, KeyctlError> {
     // Approver seed file: {"ed25519_seed": "<hex>"} (as written by lab-init).
-    let seed_json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(approver_seed_path)?)
-            .map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let seed_json: serde_json::Value = serde_json::from_slice(&std::fs::read(approver_seed_path)?)
+        .map_err(|e| KeyctlError::Serde(e.to_string()))?;
     let seed_hex = seed_json
         .get("ed25519_seed")
         .and_then(|v| v.as_str())
@@ -488,7 +487,8 @@ pub fn forge_approval(
         "challenge": proto::b64url_encode(&challenge),
         "origin": set.origin,
     });
-    let client_bytes = serde_json::to_vec(&client).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let client_bytes =
+        serde_json::to_vec(&client).map_err(|e| KeyctlError::Serde(e.to_string()))?;
     let mut signed_msg = auth.clone();
     signed_msg.extend_from_slice(&crypto::sha256(&client_bytes));
     let sig = approver_key.sign(&signed_msg);

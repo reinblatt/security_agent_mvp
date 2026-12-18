@@ -323,11 +323,7 @@ async fn main() -> ExitCode {
                 })
             });
             match builder.build() {
-                Ok(client) => Some(api::http::IngestUpstream {
-                    url,
-                    token,
-                    client,
-                }),
+                Ok(client) => Some(api::http::IngestUpstream { url, token, client }),
                 Err(e) => {
                     eprintln!("ingest client: {e}");
                     return ExitCode::FAILURE;

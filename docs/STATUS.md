@@ -5,7 +5,7 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 212 passing (`cargo test --workspace`)
+**Workspace tests:** 217 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 **Supply-chain gates:** `cargo deny check` and `cargo audit` exit 0
 (`deny.toml`, `.cargo/audit.toml`)
@@ -99,12 +99,22 @@ a feature is only listed as done when an automated test exercises it.
 - Patch engine re-applies patch-scope and package policy at execution time
   (defense in depth against stale envelopes); pre-checks, snapshot record,
   argv-only `apt-get` (`--force-confold`/`--force-confdef`, lock timeout;
-  security-only scope uses `--only-upgrade` with pinned packages, never
-  `full-upgrade`) / `dnf`, post-health checks against the real configured
-  service list, automatic rollback pinning exact versions
-  (`--allow-downgrades`).
+  security-only scope uses `unattended-upgrade`, `apply_patch` pins explicit
+  packages with `--only-upgrade`, never `full-upgrade`) / `dnf`, post-health
+  checks against the real configured service list, and rollback that pins
+  exact versions (`--allow-downgrades` / `dnf downgrade`). All package-manager
+  invocations run with `DEBIAN_FRONTEND=noninteractive` +
+  `DEBCONF_NONINTERACTIVE_SEEN` — the daemon has no TTY and maintainer-script
+  debconf prompts otherwise hang the job (found on real Debian 12).
+- Rollback scope is diff-based: after the apply step the agent re-inventories
+  and persists `snapshot.changed` (name + old/new version, including
+  dependency side-effects and new installs). `plan_rollback` — used by both
+  failed-health auto-rollback and `rollback_patch` jobs — touches only the
+  changed set: upgrades/downgrades are pinned to the old version, removals are
+  reinstalled, and new installs are removed. Pinning every installed package
+  (the previous behaviour) fails as soon as any old version leaves the repo.
 - `CommandRunner` trait allows deterministic tests without a package manager.
-- Tests: 17.
+- Tests: 18.
 
 ### `keyctl` — offline ceremony tooling (§6.3, §18)
 - `lab-init` generates a 2-of-3 hybrid root, job-signer, approver-set, policy,
@@ -117,7 +127,12 @@ a feature is only listed as done when an automated test exercises it.
   signed `TargetsMetadata` (loaded from `--existing` or fresh), validates,
   bumps `version`, and re-signs with the `module-signer` key. `--revoke`
   flags a release for the fleet-wide kill switch without touching artifacts.
-- Tests: 2.
+- `forge-approval`: lab-only WebAuthn assertion forger — reads the approver
+  seed from signed approver-set key material, validates approver_id/key_id/
+  rp_id/origin, and emits a spec-exact `Approval` (authenticator_data +
+  clientDataJSON + signature over `authData || SHA-256(clientData)`) so VM
+  acceptance can exercise mutating-job approvals without a hardware token.
+- Tests: 3.
 
 ### `test-runner` — §15 acceptance suite (lab-independent subset)
 22 integration tests covering: unsigned / unknown-key / stripped-ML-DSA →
@@ -173,7 +188,7 @@ signed staged rollout + kill-switch rollback).
   validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
 the `/ui` + `/api` read surface.
 
-Total workspace tests: **215** (`cargo test --workspace`).
+Total workspace tests: **217** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -240,7 +255,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   (fetcher is implemented and unit-tested; `keyctl publish-target` produces
   the signed metadata + mirror layout — wiring is lab-blocked), binary
   self-update flow, WebAuthn end-to-end against a real authenticator,
-  VM snapshot rollback.
+  end-to-end package downgrade (blocked on distro artifact availability —
+  see Lab validation), Rocky 9 reboot acceptance, Ubuntu 24.04 SSH.
 
 ## Supply-chain gates
 
@@ -290,16 +306,49 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   tenant. Production SSO/API-key/session identity is still the integration
   boundary and must not rely on these lab headers.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
-  inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
-  remain VM-gated.
+  inventory/update planning.
+- **Real VM acceptance (VirtualBox, NAT via 10.0.2.2):** a single
+  `x86_64-unknown-linux-musl` static agent binary (built in a container,
+  `lab/vm/musl-target`) runs on Debian 12 and Rocky 9. Both VMs completed real
+  §8 `agent enroll` over mTLS, run the agent as an enabled systemd service,
+  push scheduled inventory telemetry, and execute dispatched jobs:
+  - `inventory` job: accepted → succeeded, hybrid-signed audit chain.
+  - `apply_patch` on **Debian 12** (apt): `apt-utils` + `distro-info-data`
+    upgraded for real; post-health check passed; `snapshot.changed` recorded
+    the exact delta (including dependency side-effects).
+  - `apply_patch` on **Rocky 9** (dnf, SELinux **Enforcing**): `at`/`acl`/
+    `libacl` upgraded for real; no AVC denials.
+  - `diagnose_host` on Debian 12 with a planted failed systemd unit: bundle
+    correctly reported `planted-fault.service` under `services.failed`
+    (verified on-host via the `diagnose_dump` lab helper binary).
+  - `patch_host` security scope on Debian 12 correctly failed closed when
+    `unattended-upgrade` hit a grub-pc dpkg postinst failure (VM lacks GRUB
+    device config) — snapshot was still taken and the failure audited; after
+    preseeding `grub-pc/install_devices` and `dpkg --configure -a` the apt
+    state is clean.
+  - `rollback_patch` generates the correct targeted downgrade commands and
+    re-checks the live policy, but end-to-end downgrade is **blocked by
+    artifact availability**: Debian and Rocky repos do not retain superseded
+    package versions (`Version '...' was not found` / dnf equivalent). Real
+    rollback needs old artifacts — a local mirror, snapshot repo, or
+    keepcache — flagged as an ops requirement, not an agent bug.
+  - **Reboot persistence (debian12):** `vagrant snapshot save` + `reload`
+    (full power cycle) — agent auto-started via systemd, reconnected mTLS
+    with the persisted client cert (no re-enroll), and resumed telemetry.
+  - **Idle RSS gate PASSED on real hardware:** ~7.5 MB VmRSS (debian12),
+    ~7.6 MB (rocky9) — well under the 20 MB budget.
+- Mutating-job approvals on VMs use `keyctl forge-approval` (lab-only)
+  against the simulated EdDSA approver; envelopes are signed by the lab
+  `signer` service and dispatched via the token-guarded `/dispatch` shim.
 - Ubuntu 24.04 VM bootstrap is verified on this workstation with Vagrant 2.4.9
   and VirtualBox 7.2.24: the box cold-boots, provisions, and a snapshot restore
   removes a marker written after baseline. Reboot acceptance is currently blocked:
   both `vagrant reload` and an in-guest reboot leave port 2222 reachable but SSH
   unable to complete a banner exchange; a subsequent forced halt/cold start
   restores SSH. An isolated Hyper-V provider probe was blocked because Vagrant
-  is not running with administrative privileges. Debian 12 and Rocky 9 VM
-  package rollback and reboot acceptance remain to be run.
+  is not running with administrative privileges. Debian 12 reboot/persistence
+  acceptance passed on VirtualBox (see Lab validation); Rocky 9 reboot and
+  end-to-end package downgrade acceptance remain.
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;

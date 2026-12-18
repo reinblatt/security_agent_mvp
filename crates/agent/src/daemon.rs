@@ -715,6 +715,7 @@ mod tests {
                 version: "1.0".into(),
             }],
             configs: vec![],
+            changed: vec![],
         };
         std::fs::write(
             snap_dir.join("abc-123.json"),
