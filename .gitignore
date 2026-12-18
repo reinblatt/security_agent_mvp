@@ -2,3 +2,5 @@
 **/*.rs.bk
 crates/console/console.wasm
 lab/vm/.vagrant/
+lab/vm/trust-material/
+lab/vm/musl-target/

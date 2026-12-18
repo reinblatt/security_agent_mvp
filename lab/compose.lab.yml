@@ -54,6 +54,11 @@ services:
       DATABASE_URL: "postgres://postgres:postgres@db:5432/safe_endpoint_api"
       NVD_SEED_PATH: "/vuln/nvd_seed.json"
       PATCH_CATALOG_PATH: "/vuln/patch_catalog.json"
+      # Agent inventory view (§12): proxy ingest's token-guarded snapshot feed
+      # on the enroll listener; token is the lab dispatch-token file.
+      INGEST_INVENTORY_URL: "https://ingest:9443/inventory"
+      INGEST_CA_BUNDLE: "/lab/pki/ca.pem"
+      INGEST_TOKEN_FILE: "/lab/ingest/dispatch-token"
     volumes:
       - labstate:/lab:ro
       - ../crates/api/testdata:/vuln:ro
@@ -83,7 +88,9 @@ services:
        "--dispatch-token-file", "/lab/ingest/dispatch-token"]
     volumes:
       - labstate:/lab:ro
-    networks: [agents]
+    # mgmt so the api can proxy the token-guarded /inventory snapshot feed;
+    # agents for the mTLS/enroll listeners.
+    networks: [agents, mgmt]
     ports:
       - "127.0.0.1:9443:9443"
       - "127.0.0.1:9444:9444"
@@ -135,7 +142,8 @@ services:
           --tls-cert /var/lib/safe-endpoint/client.pem \
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
-          --poll-secs 2
+          --poll-secs 2 \
+          --inventory-secs 30
 
   # Agent that performs real §8 first-boot enrollment at container start:
   # `agent enroll` (token + CSR -> issued cert on the writable volume), then
@@ -180,7 +188,8 @@ services:
           --tls-cert /var/lib/safe-endpoint/client.pem \
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
-          --poll-secs 2
+          --poll-secs 2 \
+          --inventory-secs 30
 
   agent-ubuntu-prod:
     image: safe-endpoint-agent-ubuntu:local

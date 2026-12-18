@@ -312,10 +312,20 @@ async fn main() -> ExitCode {
                     }
                 }
             }
+            // Token may come from an env var or a mounted file (lab dispatch
+            // token lives in the ingest state volume).
+            let token = arg("INGEST_TOKEN").or_else(|| {
+                arg("INGEST_TOKEN_FILE").and_then(|p| {
+                    std::fs::read_to_string(&p)
+                        .map(|s| s.trim().to_string())
+                        .map_err(|e| eprintln!("ingest token file {p}: {e}"))
+                        .ok()
+                })
+            });
             match builder.build() {
                 Ok(client) => Some(api::http::IngestUpstream {
                     url,
-                    token: arg("INGEST_TOKEN"),
+                    token,
                     client,
                 }),
                 Err(e) => {
