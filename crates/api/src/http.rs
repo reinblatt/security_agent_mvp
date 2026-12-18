@@ -602,15 +602,23 @@ mod tests {
         assert_eq!(body["state"], "awaiting_approval");
         let job_id = body["job_id"].as_str().unwrap();
 
-        let (status, rec) =
-            get(&app, &format!("/mcp/jobs/{job_id}?tenant_id=t1"), Some(&ai_header())).await;
+        let (status, rec) = get(
+            &app,
+            &format!("/mcp/jobs/{job_id}?tenant_id=t1"),
+            Some(&ai_header()),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(rec["requested_by"]["id"], "ai-1");
         // The spoofed principal from the JSON body was ignored.
         assert_ne!(rec["requested_by"]["id"], "spoof");
 
-        let (status, _) =
-            get(&app, &format!("/mcp/jobs/{job_id}?tenant_id=other"), Some(&ai_header())).await;
+        let (status, _) = get(
+            &app,
+            &format!("/mcp/jobs/{job_id}?tenant_id=other"),
+            Some(&ai_header()),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

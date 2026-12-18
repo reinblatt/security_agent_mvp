@@ -257,9 +257,10 @@ impl ApiService {
         let job_id = random_hex_128();
         let mut job = Job::new(job_id.clone(), prepared.action, now);
         job.pass_policy_gate(now)?;
+        let tenant_id = req.tenant_id.clone();
         let record = JobRecord {
             id: job_id.clone(),
-            tenant_id: req.tenant_id,
+            tenant_id: tenant_id.clone(),
             agent_id: req.agent_id,
             env: req.env,
             action: prepared.action,
@@ -273,7 +274,7 @@ impl ApiService {
                 "{}/jobs/{}?tenant_id={}",
                 self.console_base_url.trim_end_matches('/'),
                 job_id,
-                req.tenant_id
+                tenant_id
             ),
             envelope: None,
             approvals: Vec::new(),
