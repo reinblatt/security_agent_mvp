@@ -178,6 +178,10 @@ async fn main() -> ExitCode {
                 .await
                 .unwrap();
         }
+        service
+            .grant(alice.clone(), Permission::VulnDataEdit)
+            .await
+            .unwrap();
     }
 
     if let Some(keys) = &api_keys {
@@ -233,15 +237,44 @@ async fn main() -> ExitCode {
         eprintln!("loaded approver set (verified)");
     }
 
-    // Optional: offline NVD seed + patch catalog for /vuln/assess (§12.3).
-    // Both paths must be provided together; fail closed on parse errors.
-    match (arg("NVD_SEED_PATH"), arg("PATCH_CATALOG_PATH")) {
-        (Some(seed_path), Some(catalog_path)) => {
+    // Optional: NVD seed + patch catalog for /vuln/assess (§12.3). Each may
+    // come from a local file or an HTTP(S) URL; both halves must be provided.
+    // Fail closed on fetch/parse errors.
+    let vuln_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let seed_bytes = match load_vuln_source(
+        &vuln_client,
+        arg("NVD_SEED_PATH"),
+        arg("NVD_SEED_URL"),
+        "nvd seed",
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("vuln data: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let catalog_bytes = match load_vuln_source(
+        &vuln_client,
+        arg("PATCH_CATALOG_PATH"),
+        arg("PATCH_CATALOG_URL"),
+        "patch catalog",
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("vuln data: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match (seed_bytes, catalog_bytes) {
+        (Some(seed_bytes), Some(catalog_bytes)) => {
             let loaded = (|| -> Result<(), String> {
-                let seed_bytes =
-                    std::fs::read(&seed_path).map_err(|e| format!("{seed_path}: {e}"))?;
-                let catalog_bytes =
-                    std::fs::read(&catalog_path).map_err(|e| format!("{catalog_path}: {e}"))?;
                 let seed = api::NvdSeed::from_json(&seed_bytes)
                     .map_err(|e| format!("nvd seed invalid: {e}"))?;
                 let catalog = api::PatchCatalog::from_json(&catalog_bytes)
@@ -257,7 +290,7 @@ async fn main() -> ExitCode {
         }
         (None, None) => {}
         _ => {
-            eprintln!("NVD_SEED_PATH and PATCH_CATALOG_PATH must be set together");
+            eprintln!("NVD seed and patch catalog must both be configured");
             return ExitCode::FAILURE;
         }
     }
@@ -292,6 +325,36 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// Load one vuln-data document from a local path or an HTTP(S) URL. Exactly
+/// one source may be given; fetched bodies are capped at the seed size limit.
+async fn load_vuln_source(
+    client: &reqwest::Client,
+    path: Option<String>,
+    url: Option<String>,
+    what: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    match (path, url) {
+        (Some(path), None) => std::fs::read(&path)
+            .map(Some)
+            .map_err(|e| format!("{path}: {e}")),
+        (None, Some(url)) => {
+            let response = client
+                .get(&url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| format!("{url}: {e}"))?;
+            let bytes = response.bytes().await.map_err(|e| format!("{url}: {e}"))?;
+            if bytes.len() > api::nvd::MAX_SEED_BYTES + 4096 {
+                return Err(format!("{url}: exceeds {} bytes", api::nvd::MAX_SEED_BYTES));
+            }
+            Ok(Some(bytes.to_vec()))
+        }
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(format!("{what}: set either a path or a URL, not both")),
+    }
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {

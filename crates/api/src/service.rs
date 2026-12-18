@@ -6,7 +6,7 @@ use crate::store::{ApiStore, AuditEvent, MemoryStore};
 use crate::vuln::{Finding, Package, PatchCandidate};
 use proto::{Action, ActionParams, Envelope, JobBody, Principal};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use thiserror::Error;
 use trust::ApproverSet;
 
@@ -76,8 +76,9 @@ pub struct ApiService {
     pub policy_version: u64,
     pub trust_version: u64,
     approver_set: Option<ApproverSet>,
-    vuln_seed: Option<NvdSeed>,
-    patch_catalog: Option<PatchCatalog>,
+    // Behind locks so seed/catalog can be ingested after startup (§12.3).
+    vuln_seed: Arc<RwLock<Option<NvdSeed>>>,
+    patch_catalog: Arc<RwLock<Option<PatchCatalog>>>,
 }
 
 impl ApiService {
@@ -107,8 +108,8 @@ impl ApiService {
             policy_version,
             trust_version,
             approver_set: None,
-            vuln_seed: None,
-            patch_catalog: None,
+            vuln_seed: Arc::new(RwLock::new(None)),
+            patch_catalog: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -123,23 +124,51 @@ impl ApiService {
         self.approver_set = Some(set);
     }
 
-    /// Load the offline NVD seed and curated patch catalog used by
-    /// [`Self::assess_loaded`] (§12.3). Both must be provided together.
-    pub fn set_vuln_data(&mut self, seed: NvdSeed, catalog: PatchCatalog) {
-        self.vuln_seed = Some(seed);
-        self.patch_catalog = Some(catalog);
+    /// Load the NVD seed and curated patch catalog used by
+    /// [`Self::assess_loaded`] (§12.3). Replaces any previously loaded data.
+    pub fn set_vuln_data(&self, seed: NvdSeed, catalog: PatchCatalog) {
+        self.set_seed(seed);
+        self.set_catalog(catalog);
+    }
+
+    /// Replace the NVD seed only; assessment still fails closed until a patch
+    /// catalog is also loaded.
+    pub fn set_seed(&self, seed: NvdSeed) {
+        *self.vuln_seed.write().unwrap() = Some(seed);
+    }
+
+    /// Replace the patch catalog only; assessment still fails closed until an
+    /// NVD seed is also loaded.
+    pub fn set_catalog(&self, catalog: PatchCatalog) {
+        *self.patch_catalog.write().unwrap() = Some(catalog);
     }
 
     /// Assess an inventory against the loaded seed+catalog. Fails closed when
-    /// vuln data was not configured at startup.
+    /// vuln data was not configured.
     pub fn assess_loaded(
         &self,
         inventory: &[Package],
     ) -> Result<(Vec<Finding>, Vec<PatchCandidate>), ApiError> {
-        match (&self.vuln_seed, &self.patch_catalog) {
-            (Some(seed), Some(catalog)) => Ok(self.assess_vulns(inventory, seed, catalog)),
+        let seed = self.vuln_seed.read().unwrap().clone();
+        let catalog = self.patch_catalog.read().unwrap().clone();
+        match (seed, catalog) {
+            (Some(seed), Some(catalog)) => Ok(self.assess_vulns(inventory, &seed, &catalog)),
             _ => Err(ApiError::BadRequest("vuln data not configured".into())),
         }
+    }
+
+    /// Authorize a principal for a permission (used by HTTP handlers that gate
+    /// endpoints on RBAC rather than the propose/approve flow).
+    pub fn authorize(
+        &self,
+        principal: &Principal,
+        permission: &Permission,
+    ) -> Result<(), ApiError> {
+        self.rbac
+            .lock()
+            .unwrap()
+            .authorize(principal, permission)
+            .map_err(ApiError::from)
     }
 
     /// WebAuthn RP configuration the console must use for the assertion.

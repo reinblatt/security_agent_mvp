@@ -11,7 +11,8 @@
 //! sessions/API keys in front of this router.
 
 use crate::{ApiError, ApiService, JobRecord, Permission, ProposeRequest, ProposeResponse};
-use axum::extract::{Path, Query, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
@@ -207,7 +208,16 @@ pub fn router(state: ApiState) -> Router {
         .route("/console/app.css", get(console_app_css))
         .route("/console/webauthn", get(console_webauthn_config))
         .route("/console/attestation", post(console_attestation))
-        .route("/vuln/assess", post(vuln_assess));
+        .route("/vuln/assess", post(vuln_assess))
+        .route(
+            "/vuln/seed",
+            post(ingest_vuln_seed).layer(DefaultBodyLimit::max(crate::nvd::MAX_SEED_BYTES + 4096)),
+        )
+        .route(
+            "/vuln/catalog",
+            post(ingest_vuln_catalog)
+                .layer(DefaultBodyLimit::max(crate::nvd::MAX_SEED_BYTES + 4096)),
+        );
     #[cfg(feature = "console-wasm")]
     let app = app.route("/console/console.wasm", get(console_wasm));
     app.with_state(state)
@@ -318,9 +328,63 @@ async fn vuln_assess(
 ) -> Result<Json<serde_json::Value>, HttpError> {
     let _ = principal(&headers, &state)?;
     let (findings, candidates) = state.service.assess_loaded(&req.packages)?;
+    // Each candidate carries a ready-to-submit `apply_patch` tool call so a
+    // client can go from assessment to a proposed (approval-gated) job without
+    // re-deriving params (§12.2, §12.3).
+    let proposals: Vec<serde_json::Value> = candidates
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "tool": "apply_patch",
+                "params": c.apply_params(),
+            })
+        })
+        .collect();
     Ok(Json(serde_json::json!({
         "findings": findings,
         "candidates": candidates,
+        "proposals": proposals,
+    })))
+}
+
+/// Ingest a replacement NVD seed (§12.3). The body is the seed JSON document
+/// itself; it is size-capped, parsed and validated before it replaces the
+/// loaded seed. Requires `vuln_data.edit`.
+async fn ingest_vuln_seed(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let p = principal(&headers, &state)?;
+    state.service.authorize(&p, &Permission::VulnDataEdit)?;
+    let seed = crate::NvdSeed::from_json(&body)
+        .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+    let version = seed.version;
+    let cves = seed.cves.len();
+    state.service.set_seed(seed);
+    Ok(Json(serde_json::json!({
+        "version": version,
+        "cves": cves,
+    })))
+}
+
+/// Ingest a replacement patch catalog (§12.3). Same validation and RBAC as
+/// [`ingest_vuln_seed`].
+async fn ingest_vuln_catalog(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let p = principal(&headers, &state)?;
+    state.service.authorize(&p, &Permission::VulnDataEdit)?;
+    let catalog = crate::PatchCatalog::from_json(&body)
+        .map_err(|e| HttpError::Api(ApiError::BadRequest(e.to_string())))?;
+    let version = catalog.version;
+    let patches = catalog.patches.len();
+    state.service.set_catalog(catalog);
+    Ok(Json(serde_json::json!({
+        "version": version,
+        "patches": patches,
     })))
 }
 
@@ -964,7 +1028,7 @@ mod tests {
         assert!(resp["error"].as_str().unwrap().contains("vuln data"));
 
         // With seed+catalog loaded -> findings and candidates.
-        let mut svc = ApiService::new("https://console.example", 1, 1);
+        let svc = ApiService::new("https://console.example", 1, 1);
         let seed = crate::NvdSeed::from_json(include_bytes!("../testdata/nvd_seed.json")).unwrap();
         let catalog =
             crate::PatchCatalog::from_json(include_bytes!("../testdata/patch_catalog.json"))
@@ -983,5 +1047,137 @@ mod tests {
         let findings = resp["findings"].as_array().unwrap();
         assert!(findings.iter().any(|f| f["cve_id"] == "CVE-2024-0001"));
         assert!(!resp["candidates"].as_array().unwrap().is_empty());
+        // Every candidate ships a ready-to-submit apply_patch proposal.
+        let proposals = resp["proposals"].as_array().unwrap();
+        assert_eq!(
+            proposals.len(),
+            resp["candidates"].as_array().unwrap().len()
+        );
+        assert!(proposals.iter().all(|p| p["tool"] == "apply_patch"));
+        assert!(proposals
+            .iter()
+            .all(|p| p["params"]["cve_id"].is_string() && p["params"]["packages"].is_array()));
+    }
+
+    fn admin_header() -> String {
+        json!({"kind": "human", "id": "admin"}).to_string()
+    }
+
+    async fn vuln_state() -> ApiState {
+        let svc = ApiService::new("https://console.example", 1, 1);
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let admin = Principal {
+            kind: PrincipalKind::Human,
+            id: "admin".into(),
+        };
+        svc.grant(ai, Permission::Propose(Action::ApplyPatch))
+            .await
+            .unwrap();
+        svc.grant(admin.clone(), Permission::VulnDataEdit)
+            .await
+            .unwrap();
+        ApiState {
+            service: svc,
+            signer: Arc::new(Client::new()),
+            signer_url: "http://127.0.0.1:1".into(),
+            lab_auth: true,
+            api_keys: None,
+            oidc: None,
+        }
+    }
+
+    fn seed_json() -> serde_json::Value {
+        serde_json::from_slice(include_bytes!("../testdata/nvd_seed.json")).unwrap()
+    }
+
+    fn catalog_json() -> serde_json::Value {
+        serde_json::from_slice(include_bytes!("../testdata/patch_catalog.json")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn vuln_ingest_requires_permission_and_validates() {
+        let app = router(vuln_state().await);
+        let seed = seed_json();
+        let catalog = catalog_json();
+
+        // Unauthenticated -> 401.
+        let (status, _) = post(&app, "/vuln/seed", None, seed.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Authenticated but lacking vuln_data.edit -> 403.
+        let (status, _) = post(&app, "/vuln/seed", Some(&ai_header()), seed.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = post(&app, "/vuln/catalog", Some(&ai_header()), catalog.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Invalid documents -> 400, nothing loaded.
+        let bad = json!({"version": 0, "cves": []});
+        let (status, _) = post(&app, "/vuln/seed", Some(&admin_header()), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Authorized uploads succeed and hot-swap the loaded data.
+        let (status, resp) = post(&app, "/vuln/seed", Some(&admin_header()), seed).await;
+        assert_eq!(status, StatusCode::OK, "body={resp}");
+        assert!(resp["cves"].as_u64().unwrap() > 0);
+        let (status, resp) = post(&app, "/vuln/catalog", Some(&admin_header()), catalog).await;
+        assert_eq!(status, StatusCode::OK, "body={resp}");
+        assert!(resp["patches"].as_u64().unwrap() > 0);
+
+        // Assessment works without a restart because the service state was
+        // swapped in place.
+        let body = json!({"packages": [{"name": "openssl", "version": "3.0.2"}]});
+        let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body).await;
+        assert_eq!(status, StatusCode::OK, "body={resp}");
+        assert!(!resp["findings"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn vuln_assess_to_apply_patch_proposal_flow() {
+        let app = router(vuln_state().await);
+        let (status, _) = post(&app, "/vuln/seed", Some(&admin_header()), seed_json()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = post(&app, "/vuln/catalog", Some(&admin_header()), catalog_json()).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 1. Assess an inventory -> findings + candidates + proposals.
+        let inventory = json!({
+            "packages": [
+                {"name": "openssl", "version": "3.0.2"},
+                {"name": "bash", "version": "5.2.15"}
+            ]
+        });
+        let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), inventory).await;
+        assert_eq!(status, StatusCode::OK, "body={resp}");
+        let proposal = resp["proposals"][0].clone();
+        assert_eq!(proposal["tool"], "apply_patch");
+
+        // 2. Submit the proposal params to the mutating tool -> awaiting
+        //    approval (never auto-approved).
+        let call = json!({
+            "tenant_id": "t1",
+            "agent_id": "a1",
+            "env": "prod",
+            "params": proposal["params"],
+            "requested_by": {"kind": "ai_agent", "id": "spoofed"}
+        });
+        let (status, body) = post(&app, "/mcp/tools/apply_patch", Some(&ai_header()), call).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert_eq!(body["state"], "awaiting_approval");
+
+        // 3. The job is retrievable and attributed to the authenticated
+        //    principal, not the spoofed body value.
+        let job_id = body["job_id"].as_str().unwrap();
+        let (status, rec) = get(
+            &app,
+            &format!("/mcp/jobs/{job_id}?tenant_id=t1"),
+            Some(&ai_header()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rec["action"], "apply_patch");
+        assert_eq!(rec["requested_by"]["id"], "ai-1");
     }
 }

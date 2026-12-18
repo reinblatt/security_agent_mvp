@@ -24,6 +24,8 @@ pub enum Permission {
     AgentsReset,
     TokensCreate,
     PolicyEdit,
+    /// `vuln_data.edit`: ingest/replace the NVD seed or patch catalog (§12.3).
+    VulnDataEdit,
     AuditRead,
 }
 
