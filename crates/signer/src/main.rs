@@ -1,4 +1,5 @@
 use axum::Router;
+use axum_server::tls_rustls::RustlsConfig;
 use crypto::{FileKeyStore, KeyStore};
 use signer::http::{router, SignerState};
 use signer::JobSigner;
@@ -14,7 +15,9 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: signer serve --key <seed.json> --addr <ip:port>");
+    eprintln!(
+        "usage: signer serve --key <seed.json> --addr <ip:port> [--tls-cert <pem> --tls-key <pem> --client-ca <pem>]"
+    );
     ExitCode::from(2)
 }
 
@@ -47,19 +50,80 @@ async fn serve(args: &[String]) -> ExitCode {
         signer: Arc::new(JobSigner::single(key)),
     };
     let app: Router = router(state);
-    eprintln!("signer listening on {addr}");
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("bind: {e}");
-            return ExitCode::FAILURE;
+    match (
+        arg_value(args, "--tls-cert"),
+        arg_value(args, "--tls-key"),
+        arg_value(args, "--client-ca"),
+    ) {
+        (Some(cert), Some(key), Some(client_ca)) => {
+            let config = match mtls_server_config(&cert, &key, &client_ca).await {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("tls config: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            eprintln!("signer listening with mTLS on {addr}");
+            if let Err(e) = axum_server::bind_rustls(addr, config)
+                .serve(app.into_make_service())
+                .await
+            {
+                eprintln!("serve: {e}");
+                return ExitCode::FAILURE;
+            }
         }
-    };
-    if let Err(e) = axum::serve(listener, app).await {
-        eprintln!("serve: {e}");
-        return ExitCode::FAILURE;
+        (None, None, None) => {
+            eprintln!("signer listening on {addr}");
+            let listener = match tokio::net::TcpListener::bind(addr).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("bind: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = axum::serve(listener, app).await {
+                eprintln!("serve: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        _ => return usage(),
     }
     ExitCode::SUCCESS
+}
+
+async fn mtls_server_config(
+    cert_path: &str,
+    key_path: &str,
+    client_ca_path: &str,
+) -> Result<RustlsConfig, String> {
+    let cert_pem = std::fs::read(cert_path).map_err(|e| e.to_string())?;
+    let key_pem = std::fs::read(key_path).map_err(|e| e.to_string())?;
+    let ca_pem = std::fs::read(client_ca_path).map_err(|e| e.to_string())?;
+    let certs = rustls_pemfile::certs(&mut &cert_pem[..])
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let key = rustls_pemfile::private_key(&mut &key_pem[..])
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "missing private key".to_string())?;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut &ca_pem[..])
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?
+    {
+        roots.add(cert).map_err(|e| e.to_string())?;
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let verifier =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(provider.clone()))
+            .build()
+            .map_err(|e| e.to_string())?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .map_err(|e| e.to_string())?;
+    Ok(RustlsConfig::from_config(Arc::new(config)))
 }
 
 fn legacy_cli(args: &[String]) -> ExitCode {

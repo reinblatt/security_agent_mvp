@@ -147,9 +147,16 @@ async fn main() -> ExitCode {
         }
     }
 
+    let signer_client = match build_signer_client() {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("signer tls config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let state = ApiState {
         service,
-        signer: Arc::new(Client::new()),
+        signer: Arc::new(signer_client),
         signer_url,
         lab_auth,
     };
@@ -173,4 +180,31 @@ async fn main() -> ExitCode {
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     serde_json::from_slice(&raw).map_err(|e| format!("{path}: {e}"))
+}
+
+fn build_signer_client() -> Result<Client, String> {
+    let ca = arg("SIGNER_TLS_CA");
+    let cert = arg("SIGNER_TLS_CERT");
+    let key = arg("SIGNER_TLS_KEY");
+    match (ca, cert, key) {
+        (None, None, None) => Client::builder()
+            .build()
+            .map_err(|e| e.to_string()),
+        (Some(ca), Some(cert), Some(key)) => {
+            let ca_pem = std::fs::read(ca).map_err(|e| e.to_string())?;
+            let cert_pem = std::fs::read(cert).map_err(|e| e.to_string())?;
+            let key_pem = std::fs::read(key).map_err(|e| e.to_string())?;
+            let mut identity_pem = cert_pem;
+            identity_pem.extend_from_slice(b"\n");
+            identity_pem.extend_from_slice(&key_pem);
+            Client::builder()
+                .add_root_certificate(
+                    reqwest::Certificate::from_pem(&ca_pem).map_err(|e| e.to_string())?,
+                )
+                .identity(reqwest::Identity::from_pem(&identity_pem).map_err(|e| e.to_string())?)
+                .build()
+                .map_err(|e| e.to_string())
+        }
+        _ => Err("SIGNER_TLS_CA, SIGNER_TLS_CERT, and SIGNER_TLS_KEY must be set together".into()),
+    }
 }
