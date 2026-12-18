@@ -151,12 +151,16 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
   CSRs (token/SAN rules are implemented; cert issuance still uses external lab
   tooling).
-- `crates/api` (Phase 4/5): domain logic + in-memory propose/approve service done;
-  Phase 5 adds assertion verification path (mocked). Still missing full axum HTTP
-  auth/session layer, Postgres/SQLite persistence/migrations, signer HTTP client
-  wiring, and NVD seed ingestion endpoint.
-- `crates/console` (Phase 4/5): minimal decoded-job approval view + static HTML
-  shell with guidance; still missing real WebAuthn ceremony wiring and strict CSP packaging.
+- `crates/api` (Phase 4/5): Axum HTTP routes, MCP tool catalog/proposal routes,
+  console routes, in-memory and PostgreSQL stores, migrations, and signer HTTP
+  client wiring are implemented. The lab-only principal header and memory store
+  are usable, but production SSO/API-key/session identity, tenant-scoped PostgreSQL
+  acceptance, internal signer mTLS, and an HTTP NVD seed ingestion endpoint remain.
+- `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
+  WebAuthn assertion/attestation ceremony code are present. Assertion verification
+  and approver-set handling are implemented in the domain/crypto paths, but
+  hardware-authenticator end-to-end acceptance against a real passkey/security key
+  remains gated.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
 - Not yet: `tough`-based artifact fetching (custom verifier now; `tough` later),
   real WASM sandbox (stub only), WebAuthn end-to-end against a real authenticator,
