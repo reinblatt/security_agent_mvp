@@ -14,6 +14,13 @@ const envEl = document.getElementById('env');
 const params = new URLSearchParams(location.search);
 const pathMatch = location.pathname.match(/^\/jobs\/([^/]+)$/);
 jobIdEl.value = params.get('id') || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
+const tenantId = params.get('tenant_id') || '';
+function tenantQuery(extra = '') {
+  const parts = [];
+  if (tenantId) parts.push(`tenant_id=${encodeURIComponent(tenantId)}`);
+  if (extra) parts.push(extra);
+  return parts.length ? `?${parts.join('&')}` : '';
+}
 
 function setStatus(msg, cls = '') { statusEl.className = 'small ' + cls; statusEl.textContent = msg; }
 
@@ -99,7 +106,7 @@ async function loadJob() {
   const id = jobIdEl.value.trim();
   if (!id) { setStatus('Missing job id', 'bad'); return; }
   setStatus('Loading job...');
-  const r = await fetch(`/jobs/${encodeURIComponent(id)}/view`);
+  const r = await fetch(`/jobs/${encodeURIComponent(id)}/view${tenantQuery()}`);
   const j = await r.json();
   if (!r.ok) { jobEl.textContent = JSON.stringify(j, null, 2); setStatus('Failed to load job', 'bad'); return; }
   if (j.payload_b64) {
@@ -115,7 +122,7 @@ async function loadJob() {
 async function loadChallenge() {
   const id = jobIdEl.value.trim();
   const env = envEl.value.trim() || 'prod';
-  const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge?env=${encodeURIComponent(env)}`);
+  const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge${tenantQuery(`env=${encodeURIComponent(env)}`)}`);
   const j = await r.json();
   if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'challenge failed'); }
   challengeEl.textContent = JSON.stringify({ ...j, job_body: '[decoded by console wasm]' }, null, 2);
@@ -174,7 +181,7 @@ async function approve() {
     };
 
     setStatus('Submitting approval...');
-    const r = await fetch(`/jobs/${encodeURIComponent(id)}/approve`, {
+    const r = await fetch(`/jobs/${encodeURIComponent(id)}/approve${tenantQuery()}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ env, assertions: [approval] })

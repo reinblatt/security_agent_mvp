@@ -225,6 +225,17 @@ impl ApiService {
         self.store.get_job(id).await
     }
 
+    pub async fn get_job_for_tenant(
+        &self,
+        id: &str,
+        tenant_id: &str,
+    ) -> Result<Option<JobRecord>, ApiError> {
+        match self.store.get_job(id).await? {
+            Some(record) if record.tenant_id == tenant_id => Ok(Some(record)),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn list_audit(&self, job_id: Option<&str>) -> Result<Vec<AuditEvent>, ApiError> {
         self.store.list_audit(job_id).await
     }
@@ -259,9 +270,10 @@ impl ApiService {
             created_at: now,
             updated_at: now,
             console_url: format!(
-                "{}/jobs/{}",
+                "{}/jobs/{}?tenant_id={}",
                 self.console_base_url.trim_end_matches('/'),
-                job_id
+                job_id,
+                req.tenant_id
             ),
             envelope: None,
             approvals: Vec::new(),

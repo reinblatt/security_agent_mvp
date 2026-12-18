@@ -311,10 +311,18 @@ async fn propose_tool(
 async fn get_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<JobRecord>, HttpError> {
+    let _ = principal(&headers, &state)?;
+    let tenant_id = params
+        .get("tenant_id")
+        .ok_or(HttpError::Api(ApiError::BadRequest(
+            "tenant_id is required".into(),
+        )))?;
     let rec = state
         .service
-        .get_job(&id)
+        .get_job_for_tenant(&id, tenant_id)
         .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
     Ok(Json(rec))
@@ -325,10 +333,16 @@ async fn get_job(
 async fn console_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
+    let tenant_id = params
+        .get("tenant_id")
+        .ok_or(HttpError::Api(ApiError::BadRequest(
+            "tenant_id is required".into(),
+        )))?;
     let rec = state
         .service
-        .get_job(&id)
+        .get_job_for_tenant(&id, tenant_id)
         .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
     let mut view = serde_json::json!({
@@ -366,6 +380,16 @@ async fn approval_challenge(
     Path(id): Path<String>,
     Query(params): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<ApprovalChallenge>, HttpError> {
+    let tenant_id = params
+        .get("tenant_id")
+        .ok_or(HttpError::Api(ApiError::BadRequest(
+            "tenant_id is required".into(),
+        )))?;
+    let rec = state
+        .service
+        .get_job_for_tenant(&id, tenant_id)
+        .await?
+        .ok_or(HttpError::Api(ApiError::NotFound))?;
     let now = params
         .get("now")
         .and_then(|s| s.parse::<i64>().ok())
@@ -375,11 +399,6 @@ async fn approval_challenge(
         Some(cfg) => (Some(cfg.0), Some(cfg.1)),
         None => (None, None),
     };
-    let rec = state
-        .service
-        .get_job(&id)
-        .await?
-        .ok_or(HttpError::Api(ApiError::NotFound))?;
     let allow_credentials = state
         .service
         .allow_credentials(rec.action, &rec.env)
@@ -403,8 +422,19 @@ async fn approval_challenge(
 async fn approve_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
     Json(req): Json<ApproveRequest>,
 ) -> Result<Json<JobRecord>, HttpError> {
+    let tenant_id = params
+        .get("tenant_id")
+        .ok_or(HttpError::Api(ApiError::BadRequest(
+            "tenant_id is required".into(),
+        )))?;
+    let _ = state
+        .service
+        .get_job_for_tenant(&id, tenant_id)
+        .await?
+        .ok_or(HttpError::Api(ApiError::NotFound))?;
     let (body, approvals) = state
         .service
         .approve_with_assertions(&id, &req.env, now(), &req.assertions)
@@ -572,11 +602,16 @@ mod tests {
         assert_eq!(body["state"], "awaiting_approval");
         let job_id = body["job_id"].as_str().unwrap();
 
-        let (status, rec) = get(&app, &format!("/mcp/jobs/{job_id}"), None).await;
+        let (status, rec) =
+            get(&app, &format!("/mcp/jobs/{job_id}?tenant_id=t1"), Some(&ai_header())).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(rec["requested_by"]["id"], "ai-1");
         // The spoofed principal from the JSON body was ignored.
         assert_ne!(rec["requested_by"]["id"], "spoof");
+
+        let (status, _) =
+            get(&app, &format!("/mcp/jobs/{job_id}?tenant_id=other"), Some(&ai_header())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
