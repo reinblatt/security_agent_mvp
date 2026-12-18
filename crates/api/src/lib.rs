@@ -32,7 +32,7 @@ pub use nvd::{NvdSeed, PatchCatalog, SeedError};
 pub use rbac::{Permission, Rbac, RbacError};
 
 // Types used by HTTP callers to configure grants.
-pub use http::{ApiKey, ApiKeyRegistry};
+pub use http::{ApiKey, ApiKeyRegistry, OidcConfig};
 pub use rbac::Grant;
 pub use service::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
 pub use store::{ApiStore, AuditEvent, MemoryStore, PgStore};
