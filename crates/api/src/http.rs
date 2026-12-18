@@ -16,7 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use jsonwebtoken::{decode, decode_header, jwk::JwkSet, DecodingKey, Validation};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,8 @@ pub struct OidcConfig {
 
 #[derive(Clone, Debug, Deserialize)]
 struct OidcClaims {
-    preferred_username: Option<String>,
+    preferred_username: String,
+    #[allow(dead_code)]
     sub: String,
     tenant: String,
     kind: Option<String>,
@@ -363,7 +364,21 @@ fn authenticated_context(
         let token = bearer()?;
         let header = decode_header(token).map_err(|_| HttpError::Unauthorized)?;
         let kid = header.kid.ok_or(HttpError::Unauthorized)?;
+        if matches!(
+            header.alg,
+            Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
+        ) {
+            return Err(HttpError::Unauthorized);
+        }
         let jwk = oidc.jwks.find(&kid).ok_or(HttpError::Unauthorized)?;
+        if jwk
+            .common
+            .key_algorithm
+            .map(|algorithm| format!("{algorithm:?}") != format!("{:?}", header.alg))
+            .unwrap_or(false)
+        {
+            return Err(HttpError::Unauthorized);
+        }
         let key = DecodingKey::from_jwk(jwk).map_err(|_| HttpError::Unauthorized)?;
         let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&oidc.issuer]);
@@ -375,7 +390,7 @@ fn authenticated_context(
         if claims.tenant != tenant {
             return Err(HttpError::Unauthorized);
         }
-        let principal_id = claims.preferred_username.unwrap_or(claims.sub);
+        let principal_id = claims.preferred_username;
         let kind = match claims.kind.as_deref().unwrap_or("ai_agent") {
             "human" => proto::PrincipalKind::Human,
             "ai_agent" => proto::PrincipalKind::AiAgent,
