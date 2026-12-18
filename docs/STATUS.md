@@ -186,6 +186,10 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   migrations created the expected tables, a job survived API restart, and the
   record remained readable. The lab Compose database URL now uses the configured
   `postgres` account instead of a nonexistent `api` account.
+- MCP job reads and console/challenge/approval routes require a `tenant_id`
+  parameter and enforce it against the stored job. This is tenant isolation at
+  the HTTP/domain boundary; production identity must still bind authenticated
+  principals to authorized tenants rather than relying on lab-header identity.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
   inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
   remain VM-gated.

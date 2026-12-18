@@ -693,7 +693,10 @@ mod tests {
         let (status, body) =
             post(&app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
         assert_eq!(status, StatusCode::OK, "body={body}");
-        let uri = format!("/jobs/{}/view", body["job_id"].as_str().unwrap());
+        let uri = format!(
+            "/jobs/{}/view?tenant_id=t1",
+            body["job_id"].as_str().unwrap()
+        );
         let (status, view) = get(&app, &uri, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(view["action"], "restart_service");
