@@ -28,6 +28,16 @@ pub enum TargetKind {
     Module,
 }
 
+impl TargetKind {
+    /// Stable lowercase tag used in repository paths.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TargetKind::Agent => "agent",
+            TargetKind::Module => "module",
+        }
+    }
+}
+
 /// Release ring. Agents are assigned to a ring by bucket; a release is only
 /// offered to agents whose ring is at least as early as the release's ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +134,12 @@ pub struct TargetsMetadata {
     pub expires_at: i64,
     #[serde(default)]
     pub plan: RolloutPlan,
+    /// Base URL of the artifact repository, e.g.
+    /// `https://mirror.example/targets`. Signed, so the control plane — not
+    /// local agent config — decides where bytes come from. Artifact integrity
+    /// is enforced by each release's sha256/length pin regardless of transport.
+    #[serde(default)]
+    pub repository_base: Option<String>,
     pub releases: Vec<TargetRelease>,
 }
 
@@ -143,6 +159,13 @@ impl TargetsMetadata {
             return Err(TrustError::Expired);
         }
         self.plan.validate()?;
+        if let Some(base) = &self.repository_base {
+            if !(base.starts_with("https://") || base.starts_with("http://")) {
+                return Err(TrustError::Malformed(
+                    "repository_base must be an http(s) URL".into(),
+                ));
+            }
+        }
         for release in &self.releases {
             if !release.valid_hash() {
                 return Err(TrustError::Malformed(format!(
@@ -150,8 +173,35 @@ impl TargetsMetadata {
                     release.name, release.version
                 )));
             }
+            if !release.name.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+            }) || release.name.is_empty()
+                || !release
+                    .version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+                || release.version.is_empty()
+            {
+                return Err(TrustError::Malformed(format!(
+                    "release {} {} has a name/version unsafe for repository paths",
+                    release.name, release.version
+                )));
+            }
         }
         Ok(())
+    }
+
+    /// URL a fetcher should GET for this release:
+    /// `{repository_base}/targets/{kind}/{name}/{version}`. Returns `None`
+    /// when no repository base is configured.
+    pub fn artifact_url(&self, release: &TargetRelease) -> Option<String> {
+        let base = self.repository_base.as_deref()?.trim_end_matches('/');
+        Some(format!(
+            "{base}/targets/{}/{}/{}",
+            release.kind.as_str(),
+            release.name,
+            release.version
+        ))
     }
 
     pub fn is_revoked(&self, kind: TargetKind, name: &str, version: &str) -> bool {
@@ -272,6 +322,7 @@ mod tests {
             version: 1,
             expires_at: 4_102_444_800,
             plan,
+            repository_base: None,
             releases,
         }
     }

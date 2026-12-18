@@ -174,6 +174,7 @@ fn staged_rollout_and_kill_switch() {
         version: 1,
         expires_at: 4_102_444_800,
         plan: canary_plan,
+        repository_base: None,
         releases: vec![release("1.2.0", Ring::Canary, false)],
     };
     let signed = meta.sign(std::slice::from_ref(&module_key)).unwrap();
@@ -193,6 +194,7 @@ fn staged_rollout_and_kill_switch() {
         version: 1,
         expires_at: 4_102_444_800,
         plan: stable_plan,
+        repository_base: None,
         releases: vec![release("1.2.0", Ring::Canary, false)],
     };
     assert_eq!(
@@ -209,6 +211,7 @@ fn staged_rollout_and_kill_switch() {
             staged_permille: 1000,
             canary_halt_permille: 20,
         },
+        repository_base: None,
         releases: vec![release("1.2.0", Ring::Canary, true)],
     };
     let signed = halted.sign(&[module_key]).unwrap();

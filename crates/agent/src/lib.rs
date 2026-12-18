@@ -9,6 +9,7 @@ pub mod acceptance;
 pub mod audit;
 pub mod client;
 pub mod daemon;
+pub mod fetch;
 pub mod identity;
 pub mod seen;
 pub mod transport;
@@ -38,6 +39,7 @@ pub fn load_identity_key(path: &std::path::Path) -> Result<crypto::HybridSecretK
         )
     }
 }
+pub use fetch::{ArtifactFetcher, FetchError, DEFAULT_MAX_ARTIFACT_BYTES};
 pub use seen::SeenSet;
 pub use updates::{
     StubWasmExecutor, UpdateEvaluator, WasiPreopen, WasmExecutor, WasmLoadError, WasmtimeExecutor,
