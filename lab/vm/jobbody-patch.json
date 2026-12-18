@@ -1,0 +1,1 @@
+{"job_id": "1b492427baf85b18db2b7067840923f9", "nonce": "e5c07bcfaf5e123ee3c3e5554ebf7918", "tenant_id": "tenant-a", "agent_id": "ASR2W3WI3IO366U7LQFIZV4APU", "action": "patch_host", "params": {"scope": "security"}, "issued_at": 1797623483, "expires_at": 1797624383, "requested_by": {"kind": "human", "id": "operator"}, "on_behalf_of": null, "policy_version": 1, "trust_version": 1}

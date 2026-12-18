@@ -18,6 +18,7 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl pubkey        --key <seed.json>");
     eprintln!("  keyctl sign-metadata --key <seed.json> --role <role> --in <payload.json> --out <signed.json>");
     eprintln!("  keyctl approver-add --set <approvers.signed.json> --key <approver-set.json> --attestation <attestation.cbor|json> --approver-id <id> --actions <csv> --envs <csv> --role <role> --out <signed.json>");
+    eprintln!("  keyctl forge-approval --key <approver-seed.json> --set <approvers.signed.json> --approver-id <id> --job <jobbody.json> --out <approval.json>");
     eprintln!("  keyctl publish-target --key <module-signer.json> [--existing <targets.signed.json>] --artifact <file> --kind agent|module --name <n> --version <v> [--ring canary|staged|stable] [--repository-base <url>] [--expires-at <unix>] --out-dir <mirror-dir>");
     eprintln!("  keyctl publish-target --key <module-signer.json> --existing <targets.signed.json> --kind <k> --name <n> --version <v> --revoke --out-dir <mirror-dir>");
     ExitCode::from(2)
@@ -234,6 +235,33 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("publish-target failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "forge-approval" => {
+            let (Some(key), Some(set), Some(id), Some(job), Some(out)) = (
+                arg_value(&args, "--key"),
+                arg_value(&args, "--set"),
+                arg_value(&args, "--approver-id"),
+                arg_value(&args, "--job"),
+                arg_value(&args, "--out"),
+            ) else {
+                return usage();
+            };
+            match keyctl::forge_approval(
+                Path::new(&key),
+                Path::new(&set),
+                &id,
+                Path::new(&job),
+                Path::new(&out),
+            ) {
+                Ok(approval) => {
+                    println!("wrote {out} (approver {})", approval.approver_id);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("forge-approval failed: {e}");
                     ExitCode::FAILURE
                 }
             }

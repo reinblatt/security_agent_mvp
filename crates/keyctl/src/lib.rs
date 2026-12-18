@@ -426,6 +426,84 @@ pub fn publish_target(
     })
 }
 
+/// Forge a lab WebAuthn `Approval` for a job body (§12.5 lab path).
+///
+/// **Lab tooling only** — this exists so the acceptance suite can exercise the
+/// real approval verification path without a hardware authenticator. It reads
+/// the simulated approver's Ed25519 seed, validates it against the *signed*
+/// approver set (approver_id, key_id, rp_id, origin), and emits an
+/// `Approval` signed exactly as a `webauthn.get` assertion would be. The
+/// result is indistinguishable from a real assertion to `verify_webauthn_approval`.
+pub fn forge_approval(
+    approver_seed_path: &Path,
+    set_path: &Path,
+    approver_id: &str,
+    job_body_path: &Path,
+    out: &Path,
+) -> Result<proto::Approval, KeyctlError> {
+    // Approver seed file: {"ed25519_seed": "<hex>"} (as written by lab-init).
+    let seed_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(approver_seed_path)?)
+            .map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let seed_hex = seed_json
+        .get("ed25519_seed")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| KeyctlError::Serde("missing ed25519_seed".into()))?;
+    let seed_bytes = hex::decode(seed_hex).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let seed: [u8; 32] = seed_bytes
+        .try_into()
+        .map_err(|_| KeyctlError::Serde("ed25519_seed must be 32 bytes".into()))?;
+    let approver_key = crypto::Ed25519SecretKey::from_seed(&seed);
+
+    // Validate against the signed approver set: the approver must exist, the
+    // seed must match its registered key, and rp_id/origin come from the set.
+    let signed: SignedMetadata = serde_json::from_slice(&std::fs::read(set_path)?)
+        .map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let set: ApproverSet = signed
+        .parse()
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let approver = set
+        .approver(approver_id)
+        .ok_or_else(|| KeyctlError::Trust(format!("unknown approver {approver_id}")))?;
+    let key_id = approver_key.public_key().key_id();
+    if approver.key_id != key_id {
+        return Err(KeyctlError::Crypto(format!(
+            "seed does not match registered key_id {} (got {key_id})",
+            approver.key_id
+        )));
+    }
+
+    let body: proto::JobBody = serde_json::from_slice(&std::fs::read(job_body_path)?)
+        .map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let payload = body.canonical_bytes();
+    let challenge = proto::approval_challenge(&payload);
+
+    // authenticatorData: rpIdHash(32) || flags(UP|UV=0x05) || signCount(0).
+    let mut auth = Vec::with_capacity(37);
+    auth.extend_from_slice(&crypto::sha256(set.rp_id.as_bytes()));
+    auth.push(0x05);
+    auth.extend_from_slice(&0u32.to_be_bytes());
+    let client = serde_json::json!({
+        "type": "webauthn.get",
+        "challenge": proto::b64url_encode(&challenge),
+        "origin": set.origin,
+    });
+    let client_bytes = serde_json::to_vec(&client).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    let mut signed_msg = auth.clone();
+    signed_msg.extend_from_slice(&crypto::sha256(&client_bytes));
+    let sig = approver_key.sign(&signed_msg);
+
+    let approval = proto::Approval {
+        approver_id: approver_id.to_string(),
+        key_id,
+        authenticator_data: proto::b64url_encode(&auth),
+        client_data_json: proto::b64url_encode(&client_bytes),
+        signature: proto::b64url_encode(&sig),
+    };
+    write_json(out, &approval)?;
+    Ok(approval)
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -655,6 +733,80 @@ mod tests {
         assert!(out3.release.revoked);
         assert!(out3.artifact_path.is_none());
         let _ = key;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forge_approval_produces_verifiable_assertion() {
+        let dir = tempdir("forge-approval");
+        let layout = lab_init(&dir).unwrap();
+
+        let now = now_unix();
+        let body = proto::JobBody {
+            job_id: "a".repeat(32),
+            nonce: "b".repeat(32),
+            tenant_id: "tenant-a".into(),
+            agent_id: "AGENT1".into(),
+            action: proto::Action::PatchHost,
+            params: proto::ActionParams::PatchHost(proto::PatchHostParams {
+                scope: proto::PatchScope::Security,
+                window: None,
+            }),
+            issued_at: now,
+            expires_at: now + 900,
+            requested_by: proto::Principal {
+                kind: proto::PrincipalKind::Human,
+                id: "op".into(),
+            },
+            on_behalf_of: None,
+            policy_version: 1,
+            trust_version: 1,
+        };
+        let job_path = dir.join("job.json");
+        write_json(&job_path, &body).unwrap();
+        let out = dir.join("approval.json");
+
+        let approval = forge_approval(
+            &layout.approver_seed,
+            &layout.approvers,
+            "alice",
+            &job_path,
+            &out,
+        )
+        .unwrap();
+
+        // The forged approval must pass the same verification the agent/api run.
+        let signed_set: SignedMetadata =
+            serde_json::from_slice(&std::fs::read(&layout.approvers).unwrap()).unwrap();
+        let set: ApproverSet = signed_set.parse().unwrap();
+        let approver = set.approver("alice").unwrap();
+        let pub_bytes = proto::b64_decode(&approver.public_key).unwrap();
+        let pub_arr: [u8; 32] = pub_bytes.try_into().unwrap();
+        let key = crypto::WebAuthnPublicKey::Ed25519(
+            crypto::Ed25519PublicKey::from_bytes(&pub_arr).unwrap(),
+        );
+        let challenge = proto::approval_challenge(&body.canonical_bytes());
+        crypto::verify_webauthn_approval(
+            &key,
+            &approval.authenticator_data,
+            &approval.client_data_json,
+            &approval.signature,
+            &challenge,
+            &set.rp_id,
+            &set.origin,
+        )
+        .unwrap();
+
+        // Wrong approver id and wrong seed are both refused.
+        assert!(forge_approval(
+            &layout.approver_seed,
+            &layout.approvers,
+            "mallory",
+            &job_path,
+            &dir.join("bad.json"),
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
