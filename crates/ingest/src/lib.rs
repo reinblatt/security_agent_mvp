@@ -11,6 +11,7 @@
 //! - existing agent IDs are never overwritten/re-enrolled silently (§8.7, §17)
 //! - identity for mTLS routes comes only from the verified client cert SAN (§7.1)
 
+pub mod audit;
 pub mod server;
 pub mod tls;
 
@@ -18,6 +19,7 @@ use pki::{
     parse_agent_san_uri, AgentIdentity, EnrollmentRecord, EnrollmentRequest, EnrollmentStore,
     PkiError,
 };
+use proto::audit::AuditUpload;
 use proto::{AgentJobs, Envelope, JobResultReport};
 pub use proto::{EnrollResponse, RenewRequest, RenewResponse};
 use std::collections::{BTreeMap, VecDeque};
@@ -33,6 +35,8 @@ pub enum IngestError {
     Enrollment(#[from] PkiError),
     #[error("bad request: {0}")]
     BadRequest(&'static str),
+    #[error("audit rejected: {0}")]
+    AuditRejected(#[from] audit::AuditReject),
 }
 
 #[derive(Default)]
@@ -55,6 +59,10 @@ pub struct IngestService {
     /// listener. `None` disables the endpoint entirely (production: the
     /// control plane pushes over internal mTLS instead).
     dispatch_token: Option<String>,
+    /// Last accepted audit-chain head per agent (§13).
+    audit_heads: BTreeMap<String, audit::AuditHead>,
+    /// Verified audit entries per agent, in upload order.
+    audit_entries: BTreeMap<String, Vec<proto::AuditEntry>>,
 }
 
 impl IngestService {
@@ -69,6 +77,8 @@ impl IngestService {
             dispatch_token: None,
             issuer: None,
             trust_domain: String::new(),
+            audit_heads: BTreeMap::new(),
+            audit_entries: BTreeMap::new(),
         }
     }
 
@@ -147,6 +157,51 @@ impl IngestService {
         }
         self.results.insert(report.job_id.clone(), report);
         Ok(())
+    }
+
+    /// `POST /agent/audit` (§13): verify a batch of chain entries against the
+    /// audit-identity key bound at enrollment, then store them. The agent
+    /// identity comes from the verified client-cert SAN; the body's
+    /// `agent_id` must match it and every entry must continue the stored
+    /// chain head. Tampered or deleted entries are rejected before storage.
+    pub fn record_audit(
+        &mut self,
+        id: &AgentIdentity,
+        upload: AuditUpload,
+    ) -> Result<usize, IngestError> {
+        if upload.agent_id != id.agent_id {
+            return Err(IngestError::IdentityMismatch);
+        }
+        let record = self
+            .store
+            .get_agent(&id.agent_id)
+            .ok_or(IngestError::Unauthenticated)?;
+        let public = audit::identity_key(record)?;
+        let head = self
+            .audit_heads
+            .get(&id.agent_id)
+            .cloned()
+            .unwrap_or_else(audit::AuditHead::genesis);
+        let (expected_seq, expected_prev) = head.continuation();
+        audit::verify_batch(&upload, &public, expected_seq, &expected_prev)?;
+        let count = upload.entries.len();
+        audit::advance_head(
+            self.audit_heads.entry(id.agent_id.clone()).or_insert(head),
+            &upload.entries,
+        );
+        self.audit_entries
+            .entry(id.agent_id.clone())
+            .or_default()
+            .extend(upload.entries);
+        Ok(count)
+    }
+
+    /// Stored audit entries for one agent (lab/test inspection).
+    pub fn audit_entries(&self, agent_id: &str) -> &[proto::AuditEntry] {
+        self.audit_entries
+            .get(agent_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// All recorded results (lab/test inspection).
@@ -496,5 +551,184 @@ mod tests {
             .authenticate_client(Some("spiffe://example.com/tenant/t1/agent/A1"))
             .unwrap_err();
         assert_eq!(err, IngestError::IdentityMismatch);
+    }
+
+    // ---- §13 audit upload ----
+
+    use crypto::HybridSecretKey;
+    use proto::audit::{encode_entry_sigs, EntrySig, GENESIS_HASH as AUDIT_GENESIS};
+    use proto::{AuditUpload, SigAlgorithm};
+
+    fn audit_identity() -> (HybridSecretKey, String, String) {
+        let key = HybridSecretKey::generate();
+        let public = key.public_key();
+        (
+            key,
+            hex::encode(public.ed25519.to_bytes()),
+            hex::encode(public.ml_dsa.to_bytes()),
+        )
+    }
+
+    fn signed_audit_entry(
+        key: &HybridSecretKey,
+        seq: u64,
+        prev: &str,
+        agent_id: &str,
+    ) -> proto::AuditEntry {
+        let mut e = proto::AuditEntry {
+            seq,
+            prev_hash: prev.into(),
+            time: 1_700_000_000 + seq as i64,
+            agent_id: agent_id.into(),
+            job_id: format!("j{seq}"),
+            action: "inventory".into(),
+            decision: "accepted".into(),
+            reason: None,
+            requested_by: "ai-1".into(),
+            on_behalf_of: None,
+            approvers: vec![],
+            result_digest: None,
+            sig: String::new(),
+        };
+        let sigs: Vec<EntrySig> = key
+            .sign(&e.signing_message())
+            .into_iter()
+            .map(|s| EntrySig {
+                alg: s.alg,
+                key_id: s.key_id,
+                sig: s.sig,
+            })
+            .collect();
+        e.sig = encode_entry_sigs(&sigs);
+        e
+    }
+
+    /// Enrolled agent whose audit-identity pubkeys are bound (§13).
+    fn audit_service() -> (IngestService, HybridSecretKey, pki::AgentIdentity) {
+        let (key, ed_hex, ml_hex) = audit_identity();
+        let mut svc = IngestService::new("trust-bundle");
+        svc.insert_agent(pki::EnrollmentRecord {
+            agent_id: "A1".into(),
+            tenant_id: "t1".into(),
+            env: "prod".into(),
+            hostname: "h".into(),
+            os: "linux".into(),
+            machine_id_hash: "m".into(),
+            cert_serial: "1".into(),
+            revoked: false,
+            identity_ed25519: ed_hex,
+            identity_ml_dsa: ml_hex,
+        });
+        let id = pki::AgentIdentity {
+            trust_domain: "safe-endpoint.local".into(),
+            tenant_id: "t1".into(),
+            agent_id: "A1".into(),
+        };
+        (svc, key, id)
+    }
+
+    #[test]
+    fn audit_upload_verifies_and_stores_chain() {
+        let (mut svc, key, id) = audit_service();
+        let e1 = signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1");
+        let e2 = signed_audit_entry(&key, 2, &hex::encode(e1.entry_hash()), "A1");
+
+        let n = svc
+            .record_audit(&id, AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e1, e2],
+            })
+            .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(svc.audit_entries("A1").len(), 2);
+
+        // A continuation batch links to the stored head (entry 2's hash).
+        let e2_hash = hex::encode(svc.audit_entries("A1")[1].entry_hash());
+        let n = svc
+            .record_audit(&id, AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![signed_audit_entry(&key, 3, &e2_hash, "A1")],
+            })
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(svc.audit_entries("A1").len(), 3);
+    }
+
+    #[test]
+    fn audit_upload_rejects_tampered_and_deleted_entries() {
+        let (mut svc, key, id) = audit_service();
+        let e1 = signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1");
+        let mut e2 = signed_audit_entry(&key, 2, &hex::encode(e1.entry_hash()), "A1");
+        svc.record_audit(&id, AuditUpload {
+            agent_id: "A1".into(),
+            entries: vec![e1.clone()],
+        })
+        .unwrap();
+
+        // Edited decision invalidates the signature.
+        e2.decision = "refused".into();
+        let err = svc
+            .record_audit(&id, AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e2.clone()],
+            })
+            .unwrap_err();
+        assert!(matches!(err, IngestError::AuditRejected(_)));
+
+        // Re-signed but skipping seq 2 leaves a gap against the head.
+        let e3 = signed_audit_entry(&key, 3, &hex::encode(e2.entry_hash()), "A1");
+        let err = svc
+            .record_audit(&id, AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e3],
+            })
+            .unwrap_err();
+        assert!(matches!(err, IngestError::AuditRejected(_)));
+        assert_eq!(svc.audit_entries("A1").len(), 1);
+    }
+
+    #[test]
+    fn audit_upload_binds_san_identity_and_enrolled_keys() {
+        let (mut svc, key, id) = audit_service();
+        let e = signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1");
+
+        // Body agent_id must match the mTLS-derived identity.
+        let err = svc
+            .record_audit(&id, AuditUpload {
+                agent_id: "A2".into(),
+                entries: vec![e.clone()],
+            })
+            .unwrap_err();
+        assert_eq!(err, IngestError::IdentityMismatch);
+
+        // An agent enrolled without identity keys fails closed.
+        svc.insert_agent(pki::EnrollmentRecord {
+            agent_id: "B1".into(),
+            tenant_id: "t1".into(),
+            env: "prod".into(),
+            hostname: "h".into(),
+            os: "linux".into(),
+            machine_id_hash: "m".into(),
+            cert_serial: "1".into(),
+            revoked: false,
+            identity_ed25519: String::new(),
+            identity_ml_dsa: String::new(),
+        });
+        let id_b = pki::AgentIdentity {
+            trust_domain: "safe-endpoint.local".into(),
+            tenant_id: "t1".into(),
+            agent_id: "B1".into(),
+        };
+        let eb = signed_audit_entry(&key, 1, AUDIT_GENESIS, "B1");
+        let err = svc
+            .record_audit(&id_b, AuditUpload {
+                agent_id: "B1".into(),
+                entries: vec![eb],
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            IngestError::AuditRejected(audit::AuditReject::IdentityNotBound)
+        ));
     }
 }

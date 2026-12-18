@@ -159,6 +159,23 @@ where
             }
             Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
         },
+        ("POST", "/agent/audit") => match serde_json::from_str::<proto::AuditUpload>(body) {
+            Ok(u) => {
+                let mut svc = svc.lock().await;
+                match svc.authenticate_client(peer_san) {
+                    Ok(id) => match svc.record_audit(&id, u) {
+                        Ok(n) => (
+                            "200 OK",
+                            serde_json::to_string(&serde_json::json!({"stored": n}))
+                                .unwrap_or_else(|_| "{\"stored\":0}".into()),
+                        ),
+                        Err(e) => err_response(e),
+                    },
+                    Err(e) => err_response(e),
+                }
+            }
+            Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
+        },
         ("POST", "/agent/renew") => match serde_json::from_str::<RenewRequest>(body) {
             Ok(r) => {
                 let mut svc = svc.lock().await;
@@ -202,6 +219,7 @@ fn err_response(e: IngestError) -> (&'static str, String) {
         IngestError::IdentityMismatch => "403 Forbidden",
         IngestError::Enrollment(_) => "400 Bad Request",
         IngestError::BadRequest(_) => "400 Bad Request",
+        IngestError::AuditRejected(_) => "403 Forbidden",
     };
     (status, format!("{{\"error\":\"{}\"}}", e))
 }

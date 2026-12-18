@@ -71,8 +71,10 @@ pub struct AcceptedJob {
     pub approvers: Vec<String>,
 }
 
-/// Run §9.4 steps 1–8. On success the job/nonce are recorded in `seen` (callers
-/// should persist via [`SeenSet::commit`]).
+/// Run §9.4 steps 1–8. On success the job/nonce are recorded in `seen` but not
+/// yet persisted — [`crate::Processor::process`] commits immediately after a
+/// successful evaluation and before any execution. Callers using `evaluate`
+/// directly (tests) must persist via [`SeenSet::commit`] themselves.
 pub fn evaluate(
     ctx: &AcceptanceContext<'_>,
     envelope: &Envelope,

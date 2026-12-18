@@ -277,6 +277,10 @@ pub struct Daemon {
     cfg: DaemonConfig,
     /// Unix time before which no renewal attempt is made (failure backoff).
     next_renew_attempt: i64,
+    /// Highest audit `seq` already accepted by ingest (§13 upload cursor).
+    audit_cursor: u64,
+    /// File persisting `audit_cursor` across restarts.
+    audit_cursor_path: PathBuf,
 }
 
 impl Daemon {
@@ -285,12 +289,19 @@ impl Daemon {
         let client = build_client(cfg)?;
         let snapshot_dir = cfg.state_dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
+        let audit_cursor_path = cfg.state_dir.join("audit-upload.seq");
+        let audit_cursor = std::fs::read_to_string(&audit_cursor_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
         Ok(Self {
             material,
             client,
             snapshot_dir,
             cfg: cfg.clone(),
             next_renew_attempt: 0,
+            audit_cursor,
+            audit_cursor_path,
         })
     }
 
@@ -374,7 +385,41 @@ impl Daemon {
             handled += 1;
             self.handle_envelope(envelope).await?;
         }
+        self.upload_audit().await?;
         Ok(handled)
+    }
+
+    /// §13: upload audit entries the ingest plane has not yet accepted.
+    /// Entries are sent in chain order, chunked at the ingest batch limit;
+    /// the cursor is persisted only after each accepted chunk so a restart
+    /// resumes exactly where the last upload left off. A rejected batch is
+    /// fatal for this poll — the cursor is not advanced and the next cycle
+    /// retries (a permanently broken chain needs operator attention, not a
+    /// silent skip).
+    async fn upload_audit(&mut self) -> std::io::Result<()> {
+        let agent_id = self.material.processor.config().agent_id.clone();
+        let entries = self
+            .material
+            .processor
+            .audit()
+            .entries_after(self.audit_cursor)?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        for chunk in entries.chunks(proto::audit::MAX_AUDIT_BATCH) {
+            let last_seq = chunk.last().map(|e| e.seq).unwrap_or(self.audit_cursor);
+            let upload = proto::AuditUpload {
+                agent_id: agent_id.clone(),
+                entries: chunk.to_vec(),
+            };
+            self.client
+                .post_json::<_, serde_json::Value>("/agent/audit", &upload)
+                .await
+                .map_err(|e| std::io::Error::other(format!("audit upload: {e}")))?;
+            self.audit_cursor = last_seq;
+            write_secret_file(&self.audit_cursor_path, &last_seq.to_string())?;
+        }
+        Ok(())
     }
 
     async fn handle_envelope(&mut self, envelope: Envelope) -> std::io::Result<()> {

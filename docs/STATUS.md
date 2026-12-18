@@ -5,7 +5,7 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 130 passing (`cargo test --workspace`)
+**Workspace tests:** 182 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 
 This file records what is actually implemented and verified versus what is
@@ -28,7 +28,9 @@ a feature is only listed as done when an automated test exercises it.
 - Hybrid Ed25519 **and** ML-DSA-65 (RustCrypto crates); both algorithms must verify,
   duplicates and missing algorithms are rejected (Phase 6: enforced in all modes).
 - `key_id = hex(SHA-256(public_key))[..16]`.
-- `FileKeyStore` writes with mode `0600` on Unix.
+- `FileKeyStore` (private-key-on-disk lab keystore) is compiled in only under
+  the `lab` feature — default builds exclude it; `crypto --no-default-features`
+  builds clean.
 - Minimal WebAuthn assertion verifier: `rpIdHash`, UP+UV flags, `webauthn.get`,
   challenge, origin, EdDSA + ES256 over `authData || SHA-256(clientDataJSON)`.
 - Tests: 6.
@@ -65,7 +67,8 @@ a feature is only listed as done when an automated test exercises it.
   (`bad_signature`, `wrong_agent`, `wrong_tenant`, `expired`, `not_yet_valid`,
   `replay`, `policy_denied`, `approval_missing`, `approval_invalid`,
   `self_approval`, `param_invalid`).
-- Replay seen-set persisted; survives restart; retention `expires_at + 120`.
+- Replay seen-set is committed to disk immediately after successful
+  acceptance; persisted; survives restart; retention `expires_at + 120`.
 - Hash-chained, agent-signed append-only JSONL audit log (`0600`), with
   attribution fields (requester, on-behalf-of, approvers, agent, action,
   result) and chain verification on open (tamper/deletion detected).
@@ -73,16 +76,22 @@ a feature is only listed as done when an automated test exercises it.
   (agent/module), revoked→rollback, and a stub WASM executor verifies hash/length
   before load (real sandbox later).
 - `.status` CLI: `agent id`, `agent verify`.
-- Tests: 14.
+- Tests: 26.
 
 ### `agent-actions` — typed, shell-free actions (§10)
-- `fetch_file` (allowlist, 1 MiB cap, symlink rejected via canonicalize +
-  prefix recheck), `restart_service` (allowlist), `inventory`, `diagnose`.
-- Patch engine: pre-checks, snapshot record, argv-only `apt-get`
-  (`--force-confold`/`--force-confdef`, lock timeout) / `dnf`, post-health
-  checks, automatic rollback pinning exact versions (`--allow-downgrades`).
+- `fetch_file` (allowlist; opens with `O_NOFOLLOW`/no-follow, reads from the
+  file descriptor, and re-checks the canonical path against policy — closing
+  the path/TOCTOU gap; 1 MiB cap), `restart_service` (allowlist +
+  systemd/unattended-upgrades service-name rules), `inventory`, `diagnose`.
+- Patch engine re-applies patch-scope and package policy at execution time
+  (defense in depth against stale envelopes); pre-checks, snapshot record,
+  argv-only `apt-get` (`--force-confold`/`--force-confdef`, lock timeout;
+  security-only scope uses `--only-upgrade` with pinned packages, never
+  `full-upgrade`) / `dnf`, post-health checks against the real configured
+  service list, automatic rollback pinning exact versions
+  (`--allow-downgrades`).
 - `CommandRunner` trait allows deterministic tests without a package manager.
-- Tests: 6.
+- Tests: 17.
 
 ### `keyctl` — offline ceremony tooling (§6.3, §18)
 - `lab-init` generates a 2-of-3 hybrid root, job-signer, approver-set, policy,
@@ -98,7 +107,10 @@ valid human approval accepts; **compromised-control-plane drill** (attacker
 controls signer + DB but cannot forge a human assertion); non-allowlisted
 service → `policy_denied` and audited; `fetch_file` allowlist + symlink;
 patch scope/CVE parameter validation; audit attribution + tamper detection;
-`keyctl lab-init` metadata verification. Three further tests exercise the
+`keyctl lab-init` metadata verification. The `openssl s_client` handshake test
+wraps the client in a timeout so a stuck openssl cannot hang the suite.
+Regression tests added for the code-review fixes: fetch path/TOCTOU and
+execution-time policy re-checks. Three further tests exercise the
 control-plane domain (propose → approve → dispatch; vuln → patch candidate;
 signed staged rollout + kill-switch rollback).
 
@@ -121,9 +133,17 @@ signed staged rollout + kill-switch rollback).
   lowest-fix selection, severity ranking, and patch-catalog selection that
   prefers hot patches, avoids reboot, never downgrades, and yields typed
   `apply_patch` params.
-- Tests: 29 (plus the 3 integration tests above).
+- `nvd`: seed/catalog JSON validation (16 MiB cap, duplicate/empty-field
+  rejection). Data loads from `NVD_SEED_PATH`/`PATCH_CATALOG_PATH` or is
+  fetched over HTTP(S) via `NVD_SEED_URL`/`PATCH_CATALOG_URL` (30 s timeout),
+  and can be hot-swapped at runtime through authenticated `POST /vuln/seed`
+  and `POST /vuln/catalog` gated by the `vuln_data.edit` permission. Assessment
+  fails closed until both halves are loaded. `/vuln/assess` returns
+  `findings`, `candidates`, and ready-to-submit `apply_patch` `proposals`.
+- Tests: 48 lib tests, including HTTP coverage for ingestion authz,
+  validation, hot-swap, and the assess → propose → `awaiting_approval` flow.
 
-Total workspace tests: **130** (7 + 6 + 20 + 2 + 14 + 6 + 29 + 22 + 3 + 5 + 4 + 3 + 1 + 1 + 5).
+Total workspace tests: **182** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -163,8 +183,7 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   OIDC/JWT support verifies issuer, audience, expiry and JWKS `kid`, with
   `preferred_username`, `tenant`, and `kind` claims; JWK algorithm binding and
   symmetric-key rejection are enforced. API startup fails closed unless exactly
-  one identity mode is configured. Tenant-scoped PostgreSQL acceptance and an
-  HTTP NVD seed ingestion endpoint remain.
+  one identity mode is configured. Tenant-scoped PostgreSQL acceptance remains.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but

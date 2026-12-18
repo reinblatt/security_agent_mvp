@@ -1667,6 +1667,7 @@ dependencies = [
 name = "ingest"
 version = "0.1.0"
 dependencies = [
+ "crypto",
  "hex",
  "pki",
  "proto",

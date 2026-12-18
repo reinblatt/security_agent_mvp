@@ -746,6 +746,41 @@ fn audit_attribution_and_tamper_detection() {
     assert!(agent::AuditLog::open(&audit_path, agent_id, agent_key).is_err());
 }
 
+#[test]
+fn accepted_job_commits_seen_set_before_returning() {
+    // §9.4 crash-consistency: `Processor::process` must persist replay state
+    // before handing the job to the executor, so a crash between acceptance
+    // and execution cannot allow a replay after restart.
+    let f = Fixture::new();
+    let body = diagnose(&f);
+    let env = f.sign(&body);
+
+    let dir = unique("seen-commit");
+    let seen_path = dir.join("seen.json");
+    let seen = agent::SeenSet::open(&seen_path).unwrap();
+    let audit =
+        agent::AuditLog::open(dir.join("audit.log"), f.agent_id.clone(), f.agent_key.clone())
+            .unwrap();
+    let config = agent::AgentConfig {
+        agent_id: f.agent_id.clone(),
+        tenant_id: TENANT.into(),
+        env: ENV.into(),
+    };
+    let mut processor =
+        agent::Processor::new(config, f.trust, f.policy, f.approver_set, seen, audit);
+
+    assert!(matches!(
+        processor.process(&env, now()).unwrap(),
+        agent::Outcome::Accepted(_)
+    ));
+
+    // Durable already: a fresh SeenSet (what a restart would load) contains
+    // both the job id and nonce — no commit call was needed by the caller.
+    let reloaded = agent::SeenSet::open(&seen_path).unwrap();
+    assert!(reloaded.contains_job(&body.job_id));
+    assert!(reloaded.contains_nonce(&body.nonce));
+}
+
 // ---------------------------------------------------------------------------
 // Key ceremony (§18) — lab-init fixtures are actually loadable and valid
 // ---------------------------------------------------------------------------

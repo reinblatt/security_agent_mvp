@@ -82,7 +82,11 @@ impl CommandRunner for SystemRunner {
             .output()
             .map_err(|e| ActionError::Command {
                 program: program.to_string(),
-                message: e.to_string(),
+                message: if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("{program} not found on PATH (required package not installed?)")
+                } else {
+                    e.to_string()
+                },
             })?;
         if !out.status.success() {
             return Err(ActionError::Command {

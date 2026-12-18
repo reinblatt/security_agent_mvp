@@ -60,33 +60,26 @@ async fn main() -> ExitCode {
                             .and_then(|s| s.parse::<u64>().ok())
                             .filter(|s| *s > 0)
                             .unwrap_or(300);
-                        tokio::spawn(async move {
-                            let client = reqwest::Client::new();
-                            loop {
-                                tokio::time::sleep(std::time::Duration::from_secs(refresh_secs))
-                                    .await;
-                                match client
-                                    .get(&refresh_url)
-                                    .send()
-                                    .await
-                                    .and_then(|response| response.error_for_status())
-                                {
-                                    Ok(response) => {
-                                        match response.json::<jsonwebtoken::jwk::JwkSet>().await {
-                                            Ok(updated) => {
-                                                if let Ok(mut current) = refresh_jwks.write() {
-                                                    *current = updated;
-                                                }
-                                            }
-                                            Err(error) => {
-                                                eprintln!("refresh oidc jwks: {error}");
-                                            }
-                                        }
-                                    }
-                                    Err(error) => eprintln!("refresh oidc jwks: {error}"),
+                        api::jwks::spawn_jwks_refresh(
+                            refresh_jwks,
+                            std::time::Duration::from_secs(refresh_secs),
+                            move || {
+                                let client = reqwest::Client::new();
+                                let url = refresh_url.clone();
+                                async move {
+                                    let response = client
+                                        .get(&url)
+                                        .send()
+                                        .await
+                                        .and_then(|response| response.error_for_status())
+                                        .map_err(|e| e.to_string())?;
+                                    response
+                                        .json::<jsonwebtoken::jwk::JwkSet>()
+                                        .await
+                                        .map_err(|e| e.to_string())
                                 }
-                            }
-                        });
+                            },
+                        );
                         Some(OidcConfig {
                             issuer,
                             audience,

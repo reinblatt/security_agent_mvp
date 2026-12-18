@@ -23,6 +23,7 @@ use ml_dsa::{
 };
 use proto::SigAlgorithm;
 use sha2::{Digest, Sha256};
+#[cfg(any(test, feature = "lab-keystore"))]
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 

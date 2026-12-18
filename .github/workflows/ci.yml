@@ -41,8 +41,13 @@ jobs:
       - name: Run unit tests
         run: cargo test --all-targets --all-features
 
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+
       - name: Run cargo-deny checks
-        run: cargo deny check licenses
+        run: cargo deny check
 
       - name: Run cargo-audit
         run: cargo audit

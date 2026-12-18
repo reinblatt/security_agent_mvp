@@ -18,6 +18,7 @@
 
 pub mod http;
 pub mod jobs;
+pub mod jwks;
 pub mod mcp;
 pub mod nvd;
 pub mod rbac;
