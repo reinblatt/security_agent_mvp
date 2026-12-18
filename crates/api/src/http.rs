@@ -16,6 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
 use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,23 @@ pub struct ApiKey {
 #[serde(deny_unknown_fields)]
 pub struct ApiKeyRegistry {
     pub keys: Vec<ApiKey>,
+}
+
+#[derive(Clone)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub audience: String,
+    pub jwks: JwkSet,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OidcClaims {
+    preferred_username: Option<String>,
+    sub: String,
+    tenant: String,
+    kind: Option<String>,
+    #[allow(dead_code)]
+    exp: u64,
 }
 
 impl ApiKeyRegistry {
@@ -79,6 +97,7 @@ pub struct ApiState {
     /// Enable the lab-only principal header. Never enable in production.
     pub lab_auth: bool,
     pub api_keys: Option<ApiKeyRegistry>,
+    pub oidc: Option<OidcConfig>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -330,15 +349,46 @@ fn authenticated_context(
         return Ok((principal, tenant));
     }
 
+    let bearer = || {
+        headers
+            .get(header::AUTHORIZATION)
+            .ok_or(HttpError::Unauthorized)?
+            .to_str()
+            .map_err(|_| HttpError::Unauthorized)?
+            .strip_prefix("Bearer ")
+            .ok_or(HttpError::Unauthorized)
+    };
+
+    if let Some(oidc) = &state.oidc {
+        let token = bearer()?;
+        let header = decode_header(token).map_err(|_| HttpError::Unauthorized)?;
+        let kid = header.kid.ok_or(HttpError::Unauthorized)?;
+        let jwk = oidc.jwks.find(&kid).ok_or(HttpError::Unauthorized)?;
+        let key = DecodingKey::from_jwk(jwk).map_err(|_| HttpError::Unauthorized)?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_issuer(&[&oidc.issuer]);
+        validation.set_audience(&[&oidc.audience]);
+        let claims = decode::<OidcClaims>(token, &key, &validation)
+            .map_err(|_| HttpError::Unauthorized)?
+            .claims;
+        let tenant = header_tenant(headers)?;
+        if claims.tenant != tenant {
+            return Err(HttpError::Unauthorized);
+        }
+        let principal_id = claims
+            .preferred_username
+            .unwrap_or(claims.sub);
+        let kind = match claims.kind.as_deref().unwrap_or("ai_agent") {
+            "human" => proto::PrincipalKind::Human,
+            "ai_agent" => proto::PrincipalKind::AiAgent,
+            "system" => proto::PrincipalKind::System,
+            _ => return Err(HttpError::Unauthorized),
+        };
+        return Ok((Principal { kind, id: principal_id }, tenant));
+    }
+
     let registry = state.api_keys.as_ref().ok_or(HttpError::Unauthorized)?;
-    let auth = headers
-        .get(header::AUTHORIZATION)
-        .ok_or(HttpError::Unauthorized)?
-        .to_str()
-        .map_err(|_| HttpError::Unauthorized)?;
-    let api_key = auth
-        .strip_prefix("Bearer ")
-        .ok_or(HttpError::Unauthorized)?;
+    let api_key = bearer()?;
     let digest = Sha256::digest(api_key.as_bytes());
     let digest_hex = hex::encode(digest);
     let tenant = header_tenant(headers)?;
@@ -613,6 +663,7 @@ mod tests {
             signer_url: signer_url.into(),
             lab_auth: true,
             api_keys: None,
+            oidc: None,
         }
     }
 
@@ -701,6 +752,7 @@ mod tests {
                     permissions: Vec::new(),
                 }],
             }),
+            oidc: None,
         };
         let headers = HeaderMap::from_iter([
             (
@@ -906,6 +958,7 @@ mod tests {
             signer_url: "http://127.0.0.1:1".into(),
             lab_auth: true,
             api_keys: None,
+            oidc: None,
         });
         let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body).await;
         assert_eq!(status, StatusCode::OK, "body={resp}");

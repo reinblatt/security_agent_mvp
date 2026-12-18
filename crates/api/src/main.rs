@@ -1,4 +1,4 @@
-use api::ApiKeyRegistry;
+use api::{ApiKeyRegistry, OidcConfig};
 use api::{ApiService, ApiState, ApiStore, MemoryStore, Permission, PgStore};
 use axum::Router;
 use proto::{Action, Principal, PrincipalKind};
