@@ -16,7 +16,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, DecodingKey, Validation};
 use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -375,16 +375,20 @@ fn authenticated_context(
         if claims.tenant != tenant {
             return Err(HttpError::Unauthorized);
         }
-        let principal_id = claims
-            .preferred_username
-            .unwrap_or(claims.sub);
+        let principal_id = claims.preferred_username.unwrap_or(claims.sub);
         let kind = match claims.kind.as_deref().unwrap_or("ai_agent") {
             "human" => proto::PrincipalKind::Human,
             "ai_agent" => proto::PrincipalKind::AiAgent,
             "system" => proto::PrincipalKind::System,
             _ => return Err(HttpError::Unauthorized),
         };
-        return Ok((Principal { kind, id: principal_id }, tenant));
+        return Ok((
+            Principal {
+                kind,
+                id: principal_id,
+            },
+            tenant,
+        ));
     }
 
     let registry = state.api_keys.as_ref().ok_or(HttpError::Unauthorized)?;

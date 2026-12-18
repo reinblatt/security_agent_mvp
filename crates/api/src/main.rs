@@ -52,9 +52,9 @@ async fn main() -> ExitCode {
             match response {
                 Ok(response) => match response.json::<jsonwebtoken::jwk::JwkSet>().await {
                     Ok(jwks) => Some(OidcConfig {
-                    issuer,
-                    audience,
-                    jwks,
+                        issuer,
+                        audience,
+                        jwks,
                     }),
                     Err(e) => {
                         eprintln!("load oidc jwks: {e}");
@@ -68,9 +68,7 @@ async fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!(
-                "OIDC_ISSUER, OIDC_AUDIENCE, and OIDC_JWKS_URL must be set together"
-            );
+            eprintln!("OIDC_ISSUER, OIDC_AUDIENCE, and OIDC_JWKS_URL must be set together");
             return ExitCode::FAILURE;
         }
     };
