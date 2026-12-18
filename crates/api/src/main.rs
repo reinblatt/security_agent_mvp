@@ -6,6 +6,7 @@ use reqwest::Client;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::RwLock;
 use trust::{SignedMetadata, Trust};
 
 fn arg(name: &str) -> Option<String> {
@@ -45,17 +46,53 @@ async fn main() -> ExitCode {
         (None, None, None) => None,
         (Some(issuer), Some(audience), Some(jwks_url)) => {
             let response = reqwest::Client::new()
-                .get(jwks_url)
+                .get(&jwks_url)
                 .send()
                 .await
                 .and_then(|r| r.error_for_status());
             match response {
                 Ok(response) => match response.json::<jsonwebtoken::jwk::JwkSet>().await {
-                    Ok(jwks) => Some(OidcConfig {
-                        issuer,
-                        audience,
-                        jwks,
-                    }),
+                    Ok(jwks) => {
+                        let jwks = Arc::new(RwLock::new(jwks));
+                        let refresh_jwks = Arc::clone(&jwks);
+                        let refresh_url = jwks_url.clone();
+                        let refresh_secs = arg("OIDC_JWKS_REFRESH_SECS")
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .filter(|s| *s > 0)
+                            .unwrap_or(300);
+                        tokio::spawn(async move {
+                            let client = reqwest::Client::new();
+                            loop {
+                                tokio::time::sleep(std::time::Duration::from_secs(refresh_secs))
+                                    .await;
+                                match client
+                                    .get(&refresh_url)
+                                    .send()
+                                    .await
+                                    .and_then(|response| response.error_for_status())
+                                {
+                                    Ok(response) => {
+                                        match response.json::<jsonwebtoken::jwk::JwkSet>().await {
+                                            Ok(updated) => {
+                                                if let Ok(mut current) = refresh_jwks.write() {
+                                                    *current = updated;
+                                                }
+                                            }
+                                            Err(error) => {
+                                                eprintln!("refresh oidc jwks: {error}");
+                                            }
+                                        }
+                                    }
+                                    Err(error) => eprintln!("refresh oidc jwks: {error}"),
+                                }
+                            }
+                        });
+                        Some(OidcConfig {
+                            issuer,
+                            audience,
+                            jwks,
+                        })
+                    }
                     Err(e) => {
                         eprintln!("load oidc jwks: {e}");
                         return ExitCode::FAILURE;

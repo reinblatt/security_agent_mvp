@@ -1,5 +1,8 @@
 # Safe Endpoint Agent — Implementation Status
 
+Authoritative remaining-work checklist: [IMPLEMENTATION_CHECKLIST.md](IMPLEMENTATION_CHECKLIST.md).
+Update the checklist whenever implementation or acceptance status changes.
+
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
 **Workspace tests:** 130 passing (`cargo test --workspace`)
@@ -192,6 +195,11 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   migrations created the expected tables, a job survived API restart, and the
   record remained readable. The lab Compose database URL now uses the configured
   `postgres` account instead of a nonexistent `api` account.
+- Generic OIDC/JWT identity was exercised against a local RS256 issuer and JWKS:
+  the matching issuer/audience/tenant token reached job lookup (404 for missing
+  job), while a mismatched tenant claim was rejected with 401. The startup JWKS
+  cache now refreshes periodically (`OIDC_JWKS_REFRESH_SECS`, default 300s);
+  live rekey/failure-retention acceptance remains.
 - The API↔signer mTLS path was exercised with a lab CA: the signer accepted a
   valid client certificate and rejected requests without a client certificate.
   The API process started with matching signer CA/client credentials. Plain HTTP

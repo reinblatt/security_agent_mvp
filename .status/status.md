@@ -1,7 +1,8 @@
 # Safe Endpoint Agent — Rebuild Status
 
 **Last updated:** December 2026
-**Authoritative status:** `docs/STATUS.md`
+**Authoritative remaining-work checklist:** `docs/IMPLEMENTATION_CHECKLIST.md`
+**Narrative status:** `docs/STATUS.md`
 
 ## Summary
 

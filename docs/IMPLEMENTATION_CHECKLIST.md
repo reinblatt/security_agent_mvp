@@ -1,0 +1,110 @@
+# Safe Endpoint Agent — Implementation Checklist
+
+This is the maintained source of truth for remaining implementation and acceptance
+work. [STATUS.md](STATUS.md) summarizes evidence; [REBUILD_SPEC.md](../REBUILD_SPEC.md)
+defines exit criteria.
+
+Legend:
+- `[x]` completed and externally/automatically verified
+- `[~]` partially implemented; acceptance or hardening remains
+- `[ ]` not completed
+
+Update this file whenever implementation or acceptance status changes. Link to
+the test, command, or lab evidence for completed items rather than relying on
+test counts.
+
+## Build phases
+
+- [~] Phase 0 — workspace, CI, lab skeleton
+  - [x] Workspace builds and `cargo test --workspace` passes
+  - [x] `cargo fmt --check` passes
+  - [x] `cargo clippy --workspace --all-targets -- -D warnings` passes
+  - [ ] Cargo deny/audit CI gates are fully established
+- [x] Phase 1 — proto, signing, trust, agent acceptance core
+  - [x] Envelope/JobBody canonical bytes and typed params
+  - [x] Agent ordered acceptance, replay, and audit units
+- [~] Phase 2 — PKI, mTLS ingest, enrollment
+  - [x] Transport and identity unit/integration tests
+  - [x] Bounded Docker lab transport/identity smoke
+  - [ ] Full CSR issuance/renewal acceptance
+- [~] Phase 3 — typed actions
+  - [x] Inventory, diagnose, fetch, restart, patch-domain units
+  - [x] Debian apt/Rocky dnf container planning smoke
+  - [ ] Real apt/dnf patch and rollback acceptance
+  - [ ] Planted-fault diagnose acceptance
+  - [ ] VM snapshot/reboot/rollback acceptance
+  - [ ] Rocky SELinux enforcement acceptance
+- [~] Phase 4 — API, RBAC, MCP, console, signer
+  - [x] Axum HTTP/MCP/console routes
+  - [x] RBAC and job state machine
+  - [x] PostgreSQL migrations and restart persistence smoke
+  - [x] API-key and lab identity modes
+  - [x] Generic OIDC/JWT validation and live RS256/JWKS smoke
+  - [ ] SSO/OIDC production integration and tenant membership authority
+  - [~] JWKS refresh/rekey support
+    - [x] Periodic startup-configured JWKS refresh (`OIDC_JWKS_REFRESH_SECS`)
+    - [ ] Refresh/rekey live acceptance and failure-retains-old-set test
+  - [ ] Internal signer API mTLS end-to-end compose acceptance
+- [~] Phase 5 — WebAuthn approvals
+  - [x] Domain/assertion verification paths and compromise drill units
+  - [ ] Real authenticator/console end-to-end acceptance
+  - [ ] Agent-side approval verification with real approver-set metadata
+- [~] Phase 6 — hybrid metadata/audit
+  - [x] Hybrid Ed25519/ML-DSA behavior in unit tests
+  - [x] Hash-chained audit and signed checkpoints
+  - [ ] Production ML-DSA-required configuration acceptance
+- [~] Phase 7 — updates/WASM
+  - [x] Signed targets, rollout, and canary unit logic
+  - [x] Wasmtime sandbox with fuel and WASI preopens
+  - [ ] tough artifact fetching
+  - [ ] Bad-build canary halt/rollback lab acceptance
+- [~] Phase 8 — NVD/catalog
+  - [x] Seed/catalog domain logic and unit tests
+  - [ ] HTTP NVD seed/catalog ingestion
+  - [ ] End-to-end vulnerability to proposed patch flow
+- [ ] Phase 9 — VM/TPM/Shirudo
+  - [ ] Ubuntu/Debian/Rocky VM acceptance topology
+  - [ ] Snapshot/reboot/rollback acceptance
+  - [ ] TPM KeyStore
+  - [ ] Real Shirudo enforcement/attestation
+- [ ] Phase 10 — external review
+  - [ ] External security review
+  - [ ] Critical/high findings triaged
+  - [ ] Threat model published/updated
+
+## Security/acceptance gates
+
+- [~] Transport & identity
+  - [x] Wrong CA, missing trust bundle, missing/wrong client cert, and TLS 1.2 tests
+  - [~] X25519MLKEM768 handshake assertion
+  - [x] Enrollment single-use/re-enrollment unit and lab checks
+- [~] Jobs
+  - [x] Envelope/agent acceptance and replay units
+  - [x] Approval, AI approver, self-approval, compromised-control-plane units
+  - [ ] End-to-end control-plane/agent/DB acceptance drill
+- [ ] Actions
+  - [ ] Diagnose every planted fault
+  - [ ] apt/dnf patch success
+  - [ ] Failed-health rollback restores prior state and exact changes
+  - [ ] Canary bad-build halt/rollback
+- [ ] Audit
+  - [ ] Ingest detects deleting/editing an agent audit entry
+  - [ ] Every job attributed end-to-end
+  - [ ] Idle agent RSS < 20 MB
+
+## Infrastructure blockers
+
+- [ ] Hyper-V/alternate-provider reboot acceptance; elevated terminal unavailable
+  in the current session
+- [ ] VirtualBox Ubuntu/Debian reboot SSH acceptance
+- [ ] Debian 12/Rocky 9 package rollback and reboot acceptance
+- [ ] Docker full-stack resource profile/CI acceptance
+
+## Recently verified
+
+- [x] PostgreSQL 17 migrations and job read after API restart
+- [x] Tenant-bound MCP/console routes
+- [x] API-key registry validation and RBAC provisioning
+- [x] Local RS256 JWKS OIDC smoke
+- [x] API↔signer mTLS certificate enforcement
+- [x] Rocky/Debian VM provisioning and snapshot restore smoke

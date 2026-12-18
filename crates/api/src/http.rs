@@ -21,7 +21,7 @@ use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -45,7 +45,7 @@ pub struct ApiKeyRegistry {
 pub struct OidcConfig {
     pub issuer: String,
     pub audience: String,
-    pub jwks: JwkSet,
+    pub jwks: Arc<RwLock<JwkSet>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -368,7 +368,8 @@ fn authenticated_context(
         ) {
             return Err(HttpError::Unauthorized);
         }
-        let jwk = oidc.jwks.find(&kid).ok_or(HttpError::Unauthorized)?;
+        let jwks = oidc.jwks.read().map_err(|_| HttpError::Unauthorized)?;
+        let jwk = jwks.find(&kid).ok_or(HttpError::Unauthorized)?;
         if jwk
             .common
             .key_algorithm
