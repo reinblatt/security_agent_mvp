@@ -59,7 +59,10 @@ test counts.
 - [~] Phase 7 — updates/WASM
   - [x] Signed targets, rollout, and canary unit logic
   - [x] Wasmtime sandbox with fuel and WASI preopens
-  - [ ] tough artifact fetching
+  - [x] Artifact fetching: signed `TargetsMetadata.repository_base` +
+    `agent::fetch::ArtifactFetcher` (HTTP/1.1 GET, no redirects, size cap,
+    sha256/length pin verified). `tough` evaluated and rejected — TUF 1.0
+    signature schemes cannot express hybrid Ed25519+ML-DSA-65 (see DECISIONS.md)
   - [ ] Bad-build canary halt/rollback lab acceptance
 - [x] Phase 8 — NVD/catalog
   - [x] Seed/catalog domain logic and unit tests

@@ -295,7 +295,7 @@ mod tests {
                 canary_halt_permille: 20,
             },
             repository_base: None,
-        releases: vec![trust::TargetRelease {
+            releases: vec![trust::TargetRelease {
                 name: "safe-endpoint-agent".into(),
                 version: "1.1.0".into(),
                 sha256: "aa".repeat(32),
@@ -321,7 +321,7 @@ mod tests {
                 canary_halt_permille: 20,
             },
             repository_base: None,
-        releases: vec![trust::TargetRelease {
+            releases: vec![trust::TargetRelease {
                 name: "safe-endpoint-agent".into(),
                 version: "1.1.0".into(),
                 sha256: "aa".repeat(32),

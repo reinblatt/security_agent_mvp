@@ -96,12 +96,9 @@ impl ArtifactFetcher {
         release: &TargetRelease,
     ) -> Result<Vec<u8>, FetchError> {
         let url = meta.artifact_url(release).ok_or(FetchError::NoRepository)?;
-        tokio::time::timeout(
-            self.timeout,
-            self.fetch_url(tls, &url, release),
-        )
-        .await
-        .map_err(|_| FetchError::Timeout)?
+        tokio::time::timeout(self.timeout, self.fetch_url(tls, &url, release))
+            .await
+            .map_err(|_| FetchError::Timeout)?
     }
 
     async fn fetch_url(
@@ -152,7 +149,7 @@ impl ArtifactFetcher {
             .await
             .map_err(|e| FetchError::Connect(e.to_string()))?;
 
-        let (status, headers, mut rest) = read_head(stream).await?;
+        let (status, headers, rest) = read_head(stream).await?;
         if (300..400).contains(&status) {
             return Err(FetchError::Redirect(status));
         }
@@ -185,9 +182,7 @@ struct HttpTarget {
 impl HttpTarget {
     fn parse(url: &str) -> Result<Self, FetchError> {
         let bad = |m: &str| FetchError::BadUrl(m.to_string());
-        let (scheme, rest) = url
-            .split_once("://")
-            .ok_or_else(|| bad("missing scheme"))?;
+        let (scheme, rest) = url.split_once("://").ok_or_else(|| bad("missing scheme"))?;
         let scheme = match scheme {
             "http" => Scheme::Http,
             "https" => Scheme::Https,
@@ -287,8 +282,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_head(bytes: &[u8]) -> Result<Head, FetchError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| FetchError::Malformed("non-utf8 headers".into()))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| FetchError::Malformed("non-utf8 headers".into()))?;
     let mut lines = text.split("\r\n");
     let status_line = lines.next().unwrap_or_default();
     let status: u16 = status_line
@@ -314,10 +309,8 @@ fn parse_head(bytes: &[u8]) -> Result<Head, FetchError> {
                     .map_err(|_| FetchError::Malformed("bad content-length".into()))?;
                 content_length = Some(n);
             }
-            "transfer-encoding" => {
-                if value.to_ascii_lowercase().contains("chunked") {
-                    chunked = true;
-                }
+            "transfer-encoding" if value.to_ascii_lowercase().contains("chunked") => {
+                chunked = true;
             }
             _ => {}
         }
@@ -619,7 +612,12 @@ mod tests {
     async fn chunked_body_is_decoded() {
         let body = b"chunked payload";
         let release = release_for(body);
-        let chunked = b"D\r\nchunked payload\r\n0\r\n\r\n".to_vec();
+        let chunked = format!("{:X}\r\n", body.len())
+            .into_bytes()
+            .into_iter()
+            .chain(body.iter().copied())
+            .chain(b"\r\n0\r\n\r\n".iter().copied())
+            .collect::<Vec<u8>>();
         let (base, server) = serve(vec![http_response(
             200,
             "OK",

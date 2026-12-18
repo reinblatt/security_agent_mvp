@@ -173,9 +173,11 @@ impl TargetsMetadata {
                     release.name, release.version
                 )));
             }
-            if !release.name.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
-            }) || release.name.is_empty()
+            if !release
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                || release.name.is_empty()
                 || !release
                     .version
                     .bytes()
@@ -456,6 +458,40 @@ mod tests {
         assert!(!should_halt_canary(0, 0, 20));
         assert_eq!(error_rate_permille(5, 10), 500);
         assert_eq!(error_rate_permille(20, 10), 1000);
+    }
+
+    #[test]
+    fn repository_base_builds_artifact_urls() {
+        let plan = RolloutPlan::default();
+        let mut meta = metadata(plan, vec![release("1.2.0", Ring::Stable, false)]);
+        assert!(meta.artifact_url(&meta.releases[0]).is_none());
+        meta.repository_base = Some("https://mirror.example/base/".into());
+        assert_eq!(
+            meta.artifact_url(&meta.releases[0]).unwrap(),
+            "https://mirror.example/base/targets/agent/safe-endpoint-agent/1.2.0"
+        );
+        assert!(meta.validate(1_700_000_000).is_ok());
+    }
+
+    #[test]
+    fn repository_base_and_release_paths_are_validated() {
+        let plan = RolloutPlan::default();
+        let mut meta = metadata(plan, vec![release("1.2.0", Ring::Stable, false)]);
+        meta.repository_base = Some("ftp://mirror".into());
+        assert!(meta.validate(1_700_000_000).is_err());
+        meta.repository_base = Some("https://mirror".into());
+
+        let mut bad_name = release("1.2.0", Ring::Stable, false);
+        bad_name.name = "../escape".into();
+        let mut meta = metadata(plan, vec![bad_name]);
+        meta.repository_base = Some("https://mirror".into());
+        assert!(meta.validate(1_700_000_000).is_err());
+
+        let mut bad_version = release("1.2.0", Ring::Stable, false);
+        bad_version.version = "1.0/../../x".into();
+        meta = metadata(plan, vec![bad_version]);
+        meta.repository_base = Some("https://mirror".into());
+        assert!(meta.validate(1_700_000_000).is_err());
     }
 
     #[test]

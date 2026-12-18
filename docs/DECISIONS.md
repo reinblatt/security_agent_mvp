@@ -17,7 +17,9 @@
 - `crypto` feature `prod-hybrid-required` added (default-off). Hybrid verification already requires both Ed25519 and ML-DSA in all modes; enforcement is global (reject single-alg). `keyctl lab-init` unchanged.
 
 ## Phase 7
-- Custom verifier for signed targets metadata (no `tough` yet). Agent evaluates rollout via `UpdateEvaluator` (artifact/module decisions only; no binary self-replace). WASM runtime is a stub (`StubWasmExecutor`) verifying hash/length; real `wasmtime` sandbox later. Unit/integration tests only (no lab wiring).
+- Custom verifier for signed targets metadata instead of `tough`: TUF 1.0.0 signature schemes (Ed25519/ECDSA/RSA only) cannot express the required hybrid Ed25519+ML-DSA-65 signatures, so `tough` was evaluated and rejected; `TargetsMetadata` already provides the equivalent TUF-style properties (signed, expiring, threshold, staged rollout, revocation kill-switch). `tough` removed from workspace deps.
+- Agent evaluates rollout via `UpdateEvaluator` (artifact/module decisions only; no binary self-replace). WASM execution via `WasmtimeExecutor` (fuel-limited, WASI preopens only); `StubWasmExecutor` retained for tests.
+- Artifact transport: `agent::fetch::ArtifactFetcher` downloads the bytes pinned by a `TargetRelease` from the signed `TargetsMetadata.repository_base` (`{base}/targets/{kind}/{name}/{version}`). HTTP/1.1 only, no redirects, 256 MiB default cap; HTTPS uses the same private-root + SPKI-pin rustls config family as the ingest transport. sha256/length verified on receipt and again at executor load. Distribution of `targets.json` to agents and the lab mirror service remain unwired (lab-blocked).
 
 ## Phase 8
 - Vuln seed/catalog can be loaded from files (`*_PATH`) or fetched over HTTP(S) (`*_URL`, 30 s timeout, 16 MiB cap) at startup, and hot-swapped at runtime via authenticated `POST /vuln/seed` / `POST /vuln/catalog` requiring the new `vuln_data.edit` RBAC permission. Assessment still fails closed until both halves are loaded. `/vuln/assess` returns ready-to-submit `apply_patch` proposals per candidate.

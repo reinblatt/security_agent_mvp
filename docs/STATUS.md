@@ -5,7 +5,7 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 195 passing (`cargo test --workspace`)
+**Workspace tests:** 206 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 **Supply-chain gates:** `cargo deny check` and `cargo audit` exit 0
 (`deny.toml`, `.cargo/audit.toml`)
@@ -52,8 +52,11 @@ a feature is only listed as done when an automated test exercises it.
   under the `module-signer` role, deterministic per-agent buckets
   (canary→staged→stable), forward-only selection, `revoked` release as the
   fleet-wide kill switch (triggers `Rollback`), and canary auto-halt from an
-  error-rate threshold.
-- Tests: 20.
+  error-rate threshold. `repository_base` (signed) names the artifact
+  repository; `artifact_url()` maps a release to
+  `{base}/targets/{kind}/{name}/{version}` and validates that name/version
+  are path-safe.
+- Tests: 24.
 
 ### `signer` — job envelope signing service (§4, §9.1)
 - `JobSigner` signs exact payload bytes with both algorithms; `build_body`
@@ -75,10 +78,13 @@ a feature is only listed as done when an automated test exercises it.
   attribution fields (requester, on-behalf-of, approvers, agent, action,
   result) and chain verification on open (tamper/deletion detected).
 - Phase 7: `UpdateEvaluator` applies signed `TargetsMetadata` rollout decisions
-  (agent/module), revoked→rollback, and a stub WASM executor verifies hash/length
-  before load (real sandbox later).
+  (agent/module), revoked→rollback. `WasmtimeExecutor` runs fuel-limited WASM
+  with explicit WASI preopens only; `ArtifactFetcher` downloads release bytes
+  from the signed `repository_base` (no redirects, size cap, sha256/length pin
+  verified before return and again at load). `tough` was evaluated and
+  rejected — TUF 1.0 cannot express hybrid Ed25519+ML-DSA-65 signatures.
 - `.status` CLI: `agent id`, `agent verify`.
-- Tests: 26.
+- Tests: 35.
 
 ### `agent-actions` — typed, shell-free actions (§10)
 - `fetch_file` (allowlist; opens with `O_NOFOLLOW`/no-follow, reads from the
@@ -142,10 +148,10 @@ signed staged rollout + kill-switch rollback).
   and `POST /vuln/catalog` gated by the `vuln_data.edit` permission. Assessment
   fails closed until both halves are loaded. `/vuln/assess` returns
   `findings`, `candidates`, and ready-to-submit `apply_patch` `proposals`.
-- Tests: 48 lib tests, including HTTP coverage for ingestion authz,
+- Tests: 51 lib tests, including HTTP coverage for ingestion authz,
   validation, hot-swap, and the assess → propose → `awaiting_approval` flow.
 
-Total workspace tests: **182** (`cargo test --workspace`).
+Total workspace tests: **206** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -177,7 +183,7 @@ Total workspace tests: **182** (`cargo test --workspace`).
 
 These crates and directories are placeholders or partially implemented; they
 compile but lack the network/HTTP/DB pieces. They correspond to spec phases not
-implementable in this environment (no Docker/VMs, no TUF/WASM setup):
+implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution):
 
 - `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
   CSRs (token/SAN rules are implemented; cert issuance still uses external lab
@@ -201,9 +207,10 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   hardware-authenticator end-to-end acceptance against a real passkey/security key
   remains gated.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
-- Not yet: `tough`-based artifact fetching (custom verifier now; `tough` later),
-  real WASM sandbox (stub only), WebAuthn end-to-end against a real authenticator,
-  VM snapshot rollback, binary self-update flow.
+- Not yet: `targets.json` distribution to agents and the lab mirror service
+  (fetcher is implemented and unit-tested; wiring is lab-blocked), binary
+  self-update flow, WebAuthn end-to-end against a real authenticator,
+  VM snapshot rollback.
 
 ## Supply-chain gates
 
