@@ -34,12 +34,12 @@ test counts.
   - [x] Scheduled inventory telemetry: daemon `--inventory-secs` pushes
     `agent_actions::inventory::collect()` to `POST /agent/inventory` on the
     mTLS ingest plane (identity bound to client-cert SAN, no job required)
-  - [~] Real apt/dnf patch acceptance: `apply_patch` verified end-to-end on
-    VirtualBox Debian 12 (apt) and Rocky 9 (dnf, SELinux Enforcing); mutating
-    approvals via `keyctl forge-approval`. `patch_host` security scope hit a
-    VM grub-pc environment failure (fail-closed, audited). Rollback commands
-    verified targeted/correct but end-to-end downgrade blocked by distro
-    artifact availability (superseded versions leave the repos)
+  - [x] Real apt/dnf patch and rollback acceptance: `apply_patch` verified
+    end-to-end on VirtualBox Debian 12 (apt) and Rocky 9 (dnf, SELinux
+    Enforcing); `rollback_patch` downgraded a real package on Debian 12 via
+    snapshot.debian.org artifact source; mutating approvals via
+    `keyctl forge-approval`. `patch_host` security scope hit a VM grub-pc
+    environment failure (fail-closed, audited)
   - [x] Planted-fault diagnose acceptance: failed systemd unit planted on
     Debian 12; `diagnose_host` job succeeded and the evidence bundle reported
     the fault (verified on-host)
@@ -119,10 +119,10 @@ test counts.
     remaining `lab/faults/` scenarios not yet authored
   - [x] apt/dnf patch success: `apply_patch` upgraded real packages on
     Debian 12 (apt) and Rocky 9 (dnf, SELinux Enforcing)
-  - [~] Failed-health rollback restores prior state: diff-based rollback
-    verified in unit tests and generates correct targeted commands on real
-    hosts; end-to-end downgrade blocked by distro artifact availability
-    (old versions leave the repos) — needs local mirror/snapshot repo
+  - [x] Failed-health rollback restores prior state and exact changes:
+    diff-based rollback downgraded `distro-info-data` u7→u5 for real on
+    Debian 12 via a snapshot.debian.org artifact source; stock repos lack
+    superseded versions so production needs a mirror/snapshot repo/keepcache
   - [ ] Canary bad-build halt/rollback
 - [~] Audit
   - [x] Ingest detects deleting/editing an agent audit entry — `POST
@@ -139,9 +139,9 @@ test counts.
   in the current session
 - [ ] VirtualBox Ubuntu 24.04 reboot SSH acceptance (banner-exchange hang;
   Debian 12 and Rocky 9 reboot verified)
-- [~] Debian 12/Rocky 9 package rollback and reboot acceptance: reboot
-  verified on Debian 12; end-to-end downgrade blocked by artifact
-  availability (see Actions)
+- [x] Debian 12/Rocky 9 reboot acceptance: full power-cycle `vagrant reload`
+  on both — agent auto-start, mTLS reconnect, telemetry resumed; apt
+  end-to-end downgrade proven (dnf downgrade needs an artifact source)
 - [ ] Docker full-stack resource profile/CI acceptance
 
 ## Recently verified

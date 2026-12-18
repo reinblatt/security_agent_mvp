@@ -255,8 +255,9 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   (fetcher is implemented and unit-tested; `keyctl publish-target` produces
   the signed metadata + mirror layout — wiring is lab-blocked), binary
   self-update flow, WebAuthn end-to-end against a real authenticator,
-  end-to-end package downgrade (blocked on distro artifact availability —
-  see Lab validation), Rocky 9 reboot acceptance, Ubuntu 24.04 SSH.
+  dnf end-to-end downgrade (apt downgrade proven via snapshot repo; Rocky
+  has no public snapshot archive — needs local mirror/keepcache),
+  Ubuntu 24.04 SSH.
 
 ## Supply-chain gates
 
@@ -326,15 +327,18 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
     device config) — snapshot was still taken and the failure audited; after
     preseeding `grub-pc/install_devices` and `dpkg --configure -a` the apt
     state is clean.
-  - `rollback_patch` generates the correct targeted downgrade commands and
-    re-checks the live policy, but end-to-end downgrade is **blocked by
-    artifact availability**: Debian and Rocky repos do not retain superseded
-    package versions (`Version '...' was not found` / dnf equivalent). Real
-    rollback needs old artifacts — a local mirror, snapshot repo, or
-    keepcache — flagged as an ops requirement, not an agent bug.
-  - **Reboot persistence (debian12):** `vagrant snapshot save` + `reload`
-    (full power cycle) — agent auto-started via systemd, reconnected mTLS
-    with the persisted client cert (no re-enroll), and resumed telemetry.
+  - `rollback_patch` **succeeded end-to-end on Debian 12**: after adding a
+    `snapshot.debian.org` archive entry (2025-10-01, when `0.58+deb12u5` was
+    current) the agent downgraded `distro-info-data` u7→u5 for real
+    (accepted→succeeded, verified via `dpkg -l`). Without an artifact source
+    for superseded versions the same job correctly fails — stock Debian/Rocky
+    repos do not retain old versions, so production rollback needs a local
+    mirror, snapshot repo, or keepcache (ops requirement, documented in
+    DECISIONS).
+  - **Reboot persistence (both VMs):** `vagrant reload` full power-cycle on
+    Debian 12 and Rocky 9 — agent auto-started via systemd, reconnected mTLS
+    with the persisted client cert (no re-enroll), telemetry resumed; SELinux
+    still Enforcing on Rocky 9. VirtualBox `snapshot save` also verified.
   - **Idle RSS gate PASSED on real hardware:** ~7.5 MB VmRSS (debian12),
     ~7.6 MB (rocky9) — well under the 20 MB budget.
 - Mutating-job approvals on VMs use `keyctl forge-approval` (lab-only)
@@ -347,8 +351,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   unable to complete a banner exchange; a subsequent forced halt/cold start
   restores SSH. An isolated Hyper-V provider probe was blocked because Vagrant
   is not running with administrative privileges. Debian 12 reboot/persistence
-  acceptance passed on VirtualBox (see Lab validation); Rocky 9 reboot and
-  end-to-end package downgrade acceptance remain.
+  acceptance passed on VirtualBox for both Debian 12 and Rocky 9 (see Lab
+  validation).
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;
