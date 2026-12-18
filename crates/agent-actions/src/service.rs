@@ -15,7 +15,7 @@ pub struct RestartResult {
 
 /// Restart `name` if the policy allowlists it and the name is a safe token.
 pub fn restart_service(policy: &PolicyBundle, name: &str) -> Result<RestartResult, ActionError> {
-    if !crate::safe_argument(name) || name.contains('/') {
+    if !crate::safe_service_name(name) {
         return Err(ActionError::UnsafeToken(name.to_string()));
     }
     if !policy.service_allowed(name) {

@@ -34,6 +34,7 @@ dependencies = [
  "trust",
  "wasmtime",
  "wasmtime-wasi",
+ "x509-parser",
 ]
 
 [[package]]
@@ -42,6 +43,7 @@ version = "0.1.0"
 dependencies = [
  "crypto",
  "hex",
+ "libc",
  "proto",
  "serde",
  "serde_json",

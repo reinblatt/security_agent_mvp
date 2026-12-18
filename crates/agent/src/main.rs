@@ -34,7 +34,6 @@
 use agent::client::AgentClient;
 use agent::transport::{self, TransportFiles};
 use agent::{AgentConfig, AuditLog, Outcome, Processor, SeenSet};
-use crypto::{FileKeyStore, KeyStore};
 use proto::Envelope;
 use std::process::ExitCode;
 use trust::{SignedMetadata, Trust};
@@ -78,7 +77,7 @@ fn main() -> ExitCode {
     let Some(key_path) = arg_value(&args, "--key") else {
         return usage();
     };
-    let identity = match FileKeyStore::new(&key_path).load_or_create() {
+    let identity = match agent::load_identity_key(std::path::Path::new(&key_path)) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("load identity: {e}");
@@ -290,7 +289,7 @@ fn enroll(args: &[String]) -> ExitCode {
         Err(c) => return c,
     };
 
-    let identity = match FileKeyStore::new(&key_path).load_or_create() {
+    let identity = match agent::load_identity_key(std::path::Path::new(&key_path)) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("load identity: {e}");

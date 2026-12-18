@@ -50,6 +50,7 @@ hex = "0.4.3"
 subtle = "2.6.1"
 rand = "0.8.8"
 async-trait = "0.1.89"
+libc = "0.2"
 
 # Crypto
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }

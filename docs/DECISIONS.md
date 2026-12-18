@@ -18,3 +18,16 @@
 
 ## Phase 7
 - Custom verifier for signed targets metadata (no `tough` yet). Agent evaluates rollout via `UpdateEvaluator` (artifact/module decisions only; no binary self-replace). WASM runtime is a stub (`StubWasmExecutor`) verifying hash/length; real `wasmtime` sandbox later. Unit/integration tests only (no lab wiring).
+
+## Phase 8
+- Vuln seed/catalog can be loaded from files (`*_PATH`) or fetched over HTTP(S) (`*_URL`, 30 s timeout, 16 MiB cap) at startup, and hot-swapped at runtime via authenticated `POST /vuln/seed` / `POST /vuln/catalog` requiring the new `vuln_data.edit` RBAC permission. Assessment still fails closed until both halves are loaded. `/vuln/assess` returns ready-to-submit `apply_patch` proposals per candidate.
+
+## Code-review hardening (external review findings)
+- `fetch_file` now opens `O_NOFOLLOW` (Unix), stats and reads through the same descriptor, and treats the canonicalized path as the authoritative policy check — non-canonical spellings of allowlisted files work, symlink escapes are refused. Acceptance accepts the raw or lexically-normalized spelling; execution re-checks canonical.
+- Patch scope/package policy is re-checked inside `agent-actions` at execution time (not only at acceptance), and `rollback_patch` re-validates snapshot package names against the live policy — a downward policy rotation cannot resurrect removed packages.
+- `issued_at` lower-bound refusal removed; validity is `issued_at <= now + skew`, `now <= expires_at`, lifetime <= 900 s.
+- `safe_argument` split into `safe_package_name` / `safe_service_name` / `safe_snapshot_id` / `safe_cve_id`.
+- Patch/rollback health checks now use `policy.allowed_services` instead of an empty list.
+- apt `security` scope without explicit packages now runs `unattended-upgrade` (security-pocket origins only) instead of a full `apt-get upgrade`; absent binary fails the job closed.
+- `FileKeyStore` is gated behind the non-default `crypto/lab-keystore` feature; `agent` forwards it via its own default `lab-keystore` feature and `agent::load_identity_key` fails closed without it. `keyctl`/`signer` (lab ceremony tools) enable it explicitly.
+- TLS SPKI extraction uses `x509-parser` instead of a hand-rolled DER walker.

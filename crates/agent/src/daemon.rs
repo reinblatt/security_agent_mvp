@@ -14,7 +14,6 @@ use crate::transport::TransportFiles;
 use crate::{client::AgentClient, AgentConfig, AuditLog, Outcome, Processor, SeenSet};
 use agent_actions::patch::CommandRunner;
 use agent_actions::{self, patch};
-use crypto::{FileKeyStore, KeyStore};
 use proto::{ActionParams, Envelope, JobBody, JobResultReport};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -104,8 +103,7 @@ fn write_secret_file(path: &Path, contents: &str) -> std::io::Result<()> {
 /// Fails closed: any missing or unverifiable input is an error, never a
 /// default.
 pub fn load_material(cfg: &DaemonConfig) -> std::io::Result<DaemonMaterial> {
-    let identity = FileKeyStore::new(&cfg.key_path)
-        .load_or_create()
+    let identity = crate::load_identity_key(&cfg.key_path)
         .map_err(|e| std::io::Error::other(format!("identity: {e}")))?;
     let agent_id = crate::agent_id(&identity.public_key());
 
@@ -187,19 +185,21 @@ pub fn execute_action(
             }
             let manager =
                 patch::PackageManager::detect().ok_or_else(|| "no_package_manager".to_string())?;
+            // Health-check the services the signed policy treats as critical;
+            // an empty allowlist means "trust the package manager exit status".
             let report = patch::apply_with_rollback(
                 &patch::SystemRunner,
                 policy,
                 manager,
                 p.scope,
                 snapshot_dir,
-                &[],
+                &policy.allowed_services,
             )
             .map_err(err_str)?;
             serde_json::to_value(report).map_err(|e| e.to_string())?
         }
         ActionParams::ApplyPatch(p) => {
-            if !agent_actions::safe_argument(&p.cve_id) {
+            if !agent_actions::safe_cve_id(&p.cve_id) {
                 return Err(format!("param_invalid: cve_id {:?}", p.cve_id));
             }
             if !policy.allowed_packages.is_empty() {
@@ -217,13 +217,23 @@ pub fn execute_action(
                 manager,
                 &p.packages,
                 snapshot_dir,
-                &[],
+                &policy.allowed_services,
             )
             .map_err(err_str)?;
             serde_json::to_value(report).map_err(|e| e.to_string())?
         }
         ActionParams::RollbackPatch(p) => {
             let snapshot = patch::load_snapshot(snapshot_dir, &p.snapshot_id).map_err(err_str)?;
+            // Re-check the snapshot's package set against the live policy: a
+            // policy rotated downward after the snapshot was taken must not
+            // resurrect removed packages.
+            if !policy.allowed_packages.is_empty() {
+                for pkg in &snapshot.packages {
+                    if !policy.allowed_packages.iter().any(|a| a == &pkg.name) {
+                        return Err(format!("policy_denied: package {}", pkg.name));
+                    }
+                }
+            }
             let mut commands = Vec::new();
             for cmd in patch::plan_rollback(&snapshot) {
                 patch::SystemRunner
@@ -601,6 +611,42 @@ mod tests {
                 "{bad}: {err}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_patch_rechecks_packages_against_live_policy() {
+        // Regression: a snapshot taken before a policy rotation must not
+        // restore packages the current policy no longer allows.
+        let dir = tmpdir("rollback-policy");
+        let snap_dir = dir.join("snapshots");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+        let snap = patch::SnapshotRecord {
+            snapshot_id: "abc-123".into(),
+            created_at: 1,
+            manager: patch::PackageManager::Apt,
+            packages: vec![patch::PackageVersion {
+                name: "evilpkg".into(),
+                version: "1.0".into(),
+            }],
+            configs: vec![],
+        };
+        std::fs::write(
+            snap_dir.join("abc-123.json"),
+            serde_json::to_vec(&snap).unwrap(),
+        )
+        .unwrap();
+
+        let mut pol = policy();
+        pol.allowed_packages = vec!["nginx".to_string()];
+        let b = body(
+            Action::RollbackPatch,
+            ActionParams::RollbackPatch(RollbackPatchParams {
+                snapshot_id: "abc-123".into(),
+            }),
+        );
+        let err = execute_action(&b, &pol, None, &snap_dir, 1).unwrap_err();
+        assert!(err.contains("policy_denied"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

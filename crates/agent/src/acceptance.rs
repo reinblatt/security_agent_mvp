@@ -117,9 +117,10 @@ pub fn evaluate(
     {
         return Err(Refusal::Expired);
     }
-    if body.issued_at < ctx.now - CLOCK_SKEW_SECS {
-        return Err(Refusal::Expired);
-    }
+    // No lower bound on `issued_at`: a job issued in the past is still valid
+    // while `now <= expires_at` and the lifetime cap holds. The previous
+    // `issued_at < now - CLOCK_SKEW` check falsely refused delayed-but-valid
+    // jobs; expiry is fully determined by `expires_at` + lifetime.
 
     // 4. Replay: neither job_id nor nonce may have been seen.
     if seen.contains_job(&body.job_id) || seen.contains_nonce(&body.nonce) {
@@ -265,6 +266,22 @@ fn valid_cve(s: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Lexically normalize a path for policy comparison: drop `.` segments and
+/// duplicate separators, rebuild with `/`. `..` segments are left in place —
+/// [`PolicyBundle::file_allowed`] rejects them outright.
+fn lexically_normalized(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .split(['/', '\\'])
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    let joined = parts.join("/");
+    if path.starts_with('/') || path.starts_with('\\') {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
 fn validate_params(ctx: &AcceptanceContext<'_>, body: &JobBody) -> Result<(), Refusal> {
     match &body.params {
         ActionParams::RestartService(p) => {
@@ -276,7 +293,13 @@ fn validate_params(ctx: &AcceptanceContext<'_>, body: &JobBody) -> Result<(), Re
             }
         }
         ActionParams::FetchFile(p) => {
-            if !ctx.policy.file_allowed(&p.path) {
+            // Accept the raw spelling or its lexical normalization so
+            // non-canonical forms of an allowlisted path (`/etc/./os-release`)
+            // are not refused here; `fetch_file` re-checks the canonical path
+            // at execution time.
+            if !ctx.policy.file_allowed(&p.path)
+                && !ctx.policy.file_allowed(&lexically_normalized(&p.path))
+            {
                 return Err(Refusal::PolicyDenied);
             }
         }
@@ -514,5 +537,102 @@ mod tests {
             evaluate(&ctx, &env, &mut seen).err(),
             Some(Refusal::ApprovalMissing)
         );
+    }
+
+    #[test]
+    fn delayed_but_unexpired_job_is_accepted() {
+        // Regression: `issued_at < now - CLOCK_SKEW` used to refuse jobs that
+        // were issued a few minutes ago but still inside their validity
+        // window. Only `expires_at` (plus the lifetime cap) bounds validity.
+        let signer_key = job_signer();
+        let trust = trust_with(&signer_key.public_key());
+        let pol = policy();
+        let approver_set = ApproverSet {
+            version: 1,
+            tenant_id: "tenant-a".into(),
+            approvers: vec![],
+            env_thresholds: Default::default(),
+            rp_id: "localhost".into(),
+            origin: "https://localhost".into(),
+        };
+        // Issued 5 minutes ago, valid for 10 more minutes (lifetime 900s cap).
+        let issued = now() - 300;
+        let body = signer::JobSigner::build_body(
+            "tenant-a",
+            "AGENT",
+            Action::DiagnoseHost,
+            ActionParams::DiagnoseHost(DiagnoseParams { symptom: None }),
+            Principal {
+                kind: PrincipalKind::AiAgent,
+                id: "ai-1".into(),
+            },
+            None,
+            1,
+            1,
+            issued,
+            600,
+        )
+        .unwrap();
+        let env = signer::JobSigner::single(signer_key).sign(&body).unwrap();
+        let ctx = AcceptanceContext {
+            own_agent_id: "AGENT",
+            tenant_id: "tenant-a",
+            env: "prod",
+            now: now(),
+            trust: &trust,
+            policy: &pol,
+            approver_set: &approver_set,
+        };
+        let mut seen = SeenSet::open(std::env::temp_dir().join("acc-seen-delayed.json")).unwrap();
+        let ok = evaluate(&ctx, &env, &mut seen).unwrap();
+        assert_eq!(ok.body.job_id, body.job_id);
+    }
+
+    #[test]
+    fn non_canonical_fetch_path_accepted_when_target_allowlisted() {
+        // "/./" spelling of an allowlisted path must not be refused at
+        // acceptance; fetch_file re-checks the canonical path at execution.
+        let signer_key = job_signer();
+        let trust = trust_with(&signer_key.public_key());
+        let mut pol = policy();
+        pol.allowed_files = vec!["/etc/os-release".into()];
+        let approver_set = ApproverSet {
+            version: 1,
+            tenant_id: "tenant-a".into(),
+            approvers: vec![],
+            env_thresholds: Default::default(),
+            rp_id: "localhost".into(),
+            origin: "https://localhost".into(),
+        };
+        let body = signer::JobSigner::build_body(
+            "tenant-a",
+            "AGENT",
+            Action::FetchFile,
+            ActionParams::FetchFile(FetchFileParams {
+                path: "/etc/./os-release".into(),
+            }),
+            Principal {
+                kind: PrincipalKind::AiAgent,
+                id: "ai-1".into(),
+            },
+            None,
+            1,
+            1,
+            now(),
+            300,
+        )
+        .unwrap();
+        let env = signer::JobSigner::single(signer_key).sign(&body).unwrap();
+        let ctx = AcceptanceContext {
+            own_agent_id: "AGENT",
+            tenant_id: "tenant-a",
+            env: "prod",
+            now: now(),
+            trust: &trust,
+            policy: &pol,
+            approver_set: &approver_set,
+        };
+        let mut seen = SeenSet::open(std::env::temp_dir().join("acc-seen-noncanon.json")).unwrap();
+        assert!(evaluate(&ctx, &env, &mut seen).is_ok());
     }
 }

@@ -123,9 +123,14 @@ pub fn plan(
                     args.extend(pkgs.iter().cloned());
                 }
                 (PatchScope::Security, None) => {
-                    // apt has no native security-only upgrade; the lab mirror
-                    // restricts available upgrades. Documented approximation.
-                    args.push("upgrade".into());
+                    // apt has no native security-only upgrade. `unattended-upgrade`
+                    // is the supported path: its default origins pattern only
+                    // installs security-pocket updates. If the package is absent
+                    // the command fails and the job reports `failed` (fail closed).
+                    return vec![CommandSpec {
+                        program: "unattended-upgrade".into(),
+                        args: Vec::new(),
+                    }];
                 }
                 (PatchScope::All, None) => {
                     args.push("upgrade".into());
@@ -297,7 +302,7 @@ fn health_ok(runner: &dyn CommandRunner, services: &[String]) -> bool {
 /// snapshot / health-check / rollback discipline as [`apply_with_rollback`].
 pub fn apply_packages_with_rollback(
     runner: &dyn CommandRunner,
-    _policy: &PolicyBundle,
+    policy: &PolicyBundle,
     manager: PackageManager,
     packages: &[String],
     snapshot_dir: &Path,
@@ -306,8 +311,19 @@ pub fn apply_packages_with_rollback(
     if packages.is_empty() {
         return Err(ActionError::UnsafeToken("empty package list".into()));
     }
+    // Re-check the live policy at execution time: a job accepted under an
+    // older policy version must not apply packages a rotated policy removed.
+    if !policy.allowed_packages.is_empty() {
+        for pkg in packages {
+            if !policy.allowed_packages.iter().any(|a| a == pkg) {
+                return Err(ActionError::PolicyDenied(format!(
+                    "package not allowed: {pkg}"
+                )));
+            }
+        }
+    }
     for pkg in packages {
-        if !crate::safe_argument(pkg) {
+        if !crate::safe_package_name(pkg) {
             return Err(ActionError::UnsafeToken(pkg.clone()));
         }
     }
@@ -337,8 +353,7 @@ pub fn apply_packages_with_rollback(
 /// a signed job parameter, so it is restricted to a safe single path segment —
 /// no traversal outside `dir` is possible.
 pub fn load_snapshot(dir: &Path, snapshot_id: &str) -> Result<SnapshotRecord, ActionError> {
-    if !crate::safe_argument(snapshot_id) || snapshot_id.contains('/') || snapshot_id.contains('.')
-    {
+    if !crate::safe_snapshot_id(snapshot_id) {
         return Err(ActionError::UnsafeToken(snapshot_id.to_string()));
     }
     let path = dir.join(format!("{snapshot_id}.json"));
@@ -349,12 +364,18 @@ pub fn load_snapshot(dir: &Path, snapshot_id: &str) -> Result<SnapshotRecord, Ac
 /// Snapshot, apply, health-check, and roll back on failure (§10.1).
 pub fn apply_with_rollback(
     runner: &dyn CommandRunner,
-    _policy: &PolicyBundle,
+    policy: &PolicyBundle,
     manager: PackageManager,
     scope: PatchScope,
     snapshot_dir: &Path,
     health_services: &[String],
 ) -> Result<PatchReport, ActionError> {
+    // Re-check the live policy at execution time (see apply_packages_*).
+    if !policy.patch_scope_allowed(scope) {
+        return Err(ActionError::PolicyDenied(format!(
+            "patch scope not allowed: {scope:?}"
+        )));
+    }
     let snapshot = create_snapshot(runner, manager, snapshot_dir)?;
     let commands = plan(manager, scope, None);
     for cmd in &commands {
@@ -543,6 +564,78 @@ mod tests {
         )
         .is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_packages_rechecks_policy_at_execution() {
+        // Regression: policy rotated after acceptance — a package removed from
+        // the allowlist must be refused before any command runs.
+        let dir = std::env::temp_dir().join(format!("patch-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let policy = PolicyBundle {
+            version: 2,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![],
+            allowed_packages: vec!["openssl".to_string()],
+        };
+        let err = apply_packages_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            &["curl".to_string()],
+            &dir,
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ActionError::PolicyDenied(_)), "{err}");
+        assert!(runner.calls.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_with_rollback_rechecks_scope_at_execution() {
+        let dir = std::env::temp_dir().join(format!("patch-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runner = RecordingRunner {
+            calls: RefCell::new(Vec::new()),
+            health_active: true,
+        };
+        let policy = PolicyBundle {
+            version: 2,
+            tenant_id: "t".into(),
+            env: "prod".into(),
+            allowed_actions: vec![],
+            allowed_services: vec![],
+            allowed_files: vec![],
+            allowed_patch_scopes: vec![PatchScope::Security],
+            allowed_packages: vec![],
+        };
+        let err = apply_with_rollback(
+            &runner,
+            &policy,
+            PackageManager::Apt,
+            PatchScope::All,
+            &dir,
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ActionError::PolicyDenied(_)), "{err}");
+        assert!(runner.calls.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apt_security_scope_uses_unattended_upgrade() {
+        let cmds = plan(PackageManager::Apt, PatchScope::Security, None);
+        assert_eq!(cmds[0].program, "unattended-upgrade");
     }
 
     #[test]

@@ -98,3 +98,31 @@ pub fn safe_cve_id(s: &str) -> bool {
 }
 
 pub mod upatch;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_validators() {
+        assert!(safe_package_name("openssl"));
+        assert!(safe_package_name("libfoo:amd64"));
+        assert!(!safe_package_name("bad/pkg"));
+        assert!(!safe_package_name("-rf"));
+
+        assert!(safe_service_name("nginx.service"));
+        assert!(safe_service_name("getty@tty1.service"));
+        assert!(!safe_service_name("bad name"));
+        assert!(!safe_service_name("a/b"));
+
+        assert!(safe_snapshot_id("1a2b-ff00"));
+        assert!(!safe_snapshot_id("../x"));
+        assert!(!safe_snapshot_id("with.dots"));
+        assert!(!safe_snapshot_id(""));
+
+        assert!(safe_cve_id("CVE-2024-12345"));
+        assert!(!safe_cve_id("CVE-24-1"));
+        assert!(!safe_cve_id("CVE-2024-"));
+        assert!(!safe_cve_id("GHSA-xxxx"));
+    }
+}

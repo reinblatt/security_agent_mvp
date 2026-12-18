@@ -279,59 +279,13 @@ pub fn spki_pin_hex_from_cert_pem(cert_pem: &[u8]) -> Option<String> {
     Some(hex::encode(crypto_sha256(&spki)))
 }
 
+/// Extract the SubjectPublicKeyInfo DER from an X.509 certificate DER using
+/// `x509-parser` (a maintained parser — the previous hand-rolled DER walker
+/// was a parsing-bug risk).
 pub fn spki_der(cert_der: &[u8]) -> Option<Vec<u8>> {
-    let (cert_value, _) = der_read_value(cert_der)?;
-    let (tbs_tlv, _) = der_read_tlv(cert_value)?;
-    let (tbs_value, _) = der_read_value(tbs_tlv)?;
-    let mut rest = tbs_value;
-    // optional version [0] EXPLICIT
-    if rest.first().copied() == Some(0xa0) {
-        let (_, after) = der_read_tlv(rest)?;
-        rest = after;
-    }
-    // serialNumber, signature, issuer, validity, subject
-    for _ in 0..5 {
-        let (_, after) = der_read_tlv(rest)?;
-        rest = after;
-    }
-    let (spki_tlv, _) = der_read_tlv(rest)?;
-    Some(spki_tlv.to_vec())
-}
-
-fn der_read_tlv(input: &[u8]) -> Option<(&[u8], &[u8])> {
-    if input.len() < 2 {
-        return None;
-    }
-    let len_byte = input[1];
-    let (len, header_len) = if len_byte < 0x80 {
-        (len_byte as usize, 2usize)
-    } else {
-        let n = (len_byte & 0x7f) as usize;
-        if n == 0 || n > 4 || input.len() < 2 + n {
-            return None;
-        }
-        let mut len = 0usize;
-        for b in &input[2..2 + n] {
-            len = (len << 8) | (*b as usize);
-        }
-        (len, 2 + n)
-    };
-    let total = header_len.checked_add(len)?;
-    if input.len() < total {
-        return None;
-    }
-    Some((&input[..total], &input[total..]))
-}
-
-fn der_read_value(input: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (tlv, rest) = der_read_tlv(input)?;
-    let len_byte = tlv[1];
-    let header_len = if len_byte < 0x80 {
-        2usize
-    } else {
-        2 + (len_byte & 0x7f) as usize
-    };
-    Some((&tlv[header_len..], rest))
+    use x509_parser::prelude::FromDer;
+    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(cert_der).ok()?;
+    Some(cert.tbs_certificate.subject_pki.raw.to_vec())
 }
 
 #[cfg(test)]

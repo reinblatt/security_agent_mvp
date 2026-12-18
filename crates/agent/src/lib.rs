@@ -17,6 +17,27 @@ pub mod updates;
 pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
 pub use identity::agent_id;
+
+/// Load (or create) the agent identity key. With the default `lab-keystore`
+/// feature this is the cleartext [`crypto::FileKeyStore`]; builds without the
+/// feature fail closed until a TPM/OS-backed `KeyStore` lands (Phase 9).
+pub fn load_identity_key(path: &std::path::Path) -> Result<crypto::HybridSecretKey, String> {
+    #[cfg(feature = "lab-keystore")]
+    {
+        use crypto::KeyStore;
+        crypto::FileKeyStore::new(path)
+            .load_or_create()
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(feature = "lab-keystore"))]
+    {
+        let _ = path;
+        Err(
+            "agent built without lab-keystore: FileKeyStore disabled; TPM/OS keystore required"
+                .into(),
+        )
+    }
+}
 pub use seen::SeenSet;
 pub use updates::{
     StubWasmExecutor, UpdateEvaluator, WasiPreopen, WasmExecutor, WasmLoadError, WasmtimeExecutor,

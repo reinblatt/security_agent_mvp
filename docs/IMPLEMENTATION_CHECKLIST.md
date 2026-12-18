@@ -58,10 +58,14 @@ test counts.
   - [x] Wasmtime sandbox with fuel and WASI preopens
   - [ ] tough artifact fetching
   - [ ] Bad-build canary halt/rollback lab acceptance
-- [~] Phase 8 — NVD/catalog
+- [x] Phase 8 — NVD/catalog
   - [x] Seed/catalog domain logic and unit tests
-  - [ ] HTTP NVD seed/catalog ingestion
-  - [ ] End-to-end vulnerability to proposed patch flow
+  - [x] HTTP NVD seed/catalog ingestion: `NVD_SEED_URL`/`PATCH_CATALOG_URL`
+    startup fetch plus authenticated `POST /vuln/seed` and `POST /vuln/catalog`
+    hot-swap endpoints gated by `vuln_data.edit` (16 MiB cap, full validation)
+  - [x] End-to-end vulnerability to proposed patch flow: `/vuln/assess`
+    returns per-candidate `apply_patch` proposals; HTTP test drives
+    assess → propose → `awaiting_approval` (`vuln_assess_to_apply_patch_proposal_flow`)
 - [ ] Phase 9 — VM/TPM/Shirudo
   - [ ] Ubuntu/Debian/Rocky VM acceptance topology
   - [ ] Snapshot/reboot/rollback acceptance

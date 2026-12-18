@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 proto.workspace = true
-crypto.workspace = true
+crypto = { workspace = true, features = ["lab-keystore"] }
 trust.workspace = true
 thiserror.workspace = true
 serde.workspace = true

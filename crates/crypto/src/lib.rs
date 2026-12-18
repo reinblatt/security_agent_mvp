@@ -321,17 +321,21 @@ pub trait KeyStore {
 }
 
 /// A lab-grade keystore backed by a single 0600 file containing the two 32-byte
-/// seeds. Never use for production secrets.
+/// seeds. Compiled only with the `lab-keystore` feature (or in unit tests) —
+/// release builds must use a TPM/OS-backed [`KeyStore`] instead.
+#[cfg(any(test, feature = "lab-keystore"))]
 pub struct FileKeyStore {
     path: PathBuf,
 }
 
+#[cfg(any(test, feature = "lab-keystore"))]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredKey {
     ed25519_seed: String,
     ml_dsa_seed: String,
 }
 
+#[cfg(any(test, feature = "lab-keystore"))]
 impl FileKeyStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -342,6 +346,7 @@ impl FileKeyStore {
     }
 }
 
+#[cfg(any(test, feature = "lab-keystore"))]
 impl KeyStore for FileKeyStore {
     fn load_or_create(&self) -> Result<HybridSecretKey, CryptoError> {
         if self.path.exists() {
@@ -378,18 +383,19 @@ impl KeyStore for FileKeyStore {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, feature = "lab-keystore")))]
 fn set_mode(path: &Path, mode: u32) -> Result<(), CryptoError> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .map_err(|e| CryptoError::Keystore(e.to_string()))
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), any(test, feature = "lab-keystore")))]
 fn set_mode(_path: &Path, _mode: u32) -> Result<(), CryptoError> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "lab-keystore"))]
 fn write_private(path: &Path, data: &[u8]) -> Result<(), CryptoError> {
     use std::io::Write;
     #[cfg(unix)]

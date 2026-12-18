@@ -3,8 +3,9 @@ use ingest::tls::{build_enroll_server_config, build_mtls_server_config, ServerTl
 use pki::agent_san_uri;
 use rustls::pki_types::ServerName;
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -24,6 +25,29 @@ fn run(cmd: &str, args: &[&str]) {
 
 fn openssl(args: &[&str]) {
     run("openssl", args);
+}
+
+/// `openssl s_client` can hang on some platforms after the handshake fails;
+/// bound every invocation so a stuck client cannot hang the suite.
+fn openssl_output(args: &[&str]) -> Output {
+    let mut child = Command::new("openssl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            return child.wait_with_output().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn make_ca(dir: &std::path::Path, name: &str, cn: &str) {
@@ -344,20 +368,17 @@ async fn mtls_server_rejects_tls12_only_client() {
     let target = addr.to_string();
     let ca_file = dir.join("ca.pem");
     let ca_file = ca_file.to_string_lossy();
-    let output = Command::new("openssl")
-        .args([
-            "s_client",
-            "-connect",
-            target.as_str(),
-            "-CAfile",
-            ca_file.as_ref(),
-            "-tls1_2",
-            "-servername",
-            "localhost",
-            "-brief",
-        ])
-        .output()
-        .unwrap();
+    let output = openssl_output(&[
+        "s_client",
+        "-connect",
+        target.as_str(),
+        "-CAfile",
+        ca_file.as_ref(),
+        "-tls1_2",
+        "-servername",
+        "localhost",
+        "-brief",
+    ]);
     assert!(
         !output.status.success(),
         "TLS 1.2-only OpenSSL client unexpectedly succeeded:\nstdout:\n{}\nstderr:\n{}",

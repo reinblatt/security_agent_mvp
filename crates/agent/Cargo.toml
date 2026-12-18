@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 proto.workspace = true
 pki.workspace = true
+x509-parser.workspace = true
 crypto.workspace = true
 trust.workspace = true
 agent-actions.workspace = true
@@ -35,6 +36,12 @@ wasmtime = { workspace = true, default-features = false, features = [
     "wat",
 ] }
 wasmtime-wasi = { workspace = true, features = ["preview1"] }
+
+[features]
+default = ["lab-keystore"]
+# Cleartext-seed FileKeyStore for lab/dev. Release builds should disable this
+# and provide a TPM/OS-backed KeyStore (Phase 9).
+lab-keystore = ["crypto/lab-keystore"]
 
 
 [dev-dependencies]
