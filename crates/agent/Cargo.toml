@@ -39,3 +39,4 @@ wasmtime-wasi = { workspace = true, features = ["preview1"] }
 
 [dev-dependencies]
 signer.workspace = true
+rand.workspace = true

@@ -136,14 +136,14 @@ mod tests {
 
     #[test]
     fn replay_detection_and_pruning() {
-        let pid = std::process::id();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        let job_id = format!("job-{pid}-{now}");
-        let nonce = format!("nonce-{pid}-{now}");
-        let dir = std::env::temp_dir().join(format!("seen-{pid}-{now}"));
+        let job_id = hex::encode(rand::random::<[u8; 16]>());
+        let nonce = hex::encode(rand::random::<[u8; 16]>());
+        let dir_suffix = hex::encode(rand::random::<[u8; 16]>());
+        let dir = std::env::temp_dir().join(format!("seen-{dir_suffix}"));
         let path = dir.join("seen.json");
         let _ = std::fs::remove_dir_all(&dir);
 
