@@ -53,7 +53,7 @@ fn page(title: &str, tenant: &str, body: &str) -> String {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\
          <title>{} — Safe Endpoint</title><link rel=\"stylesheet\" href=\"/ui/app.css\"/></head>\
          <body><nav><a href=\"/ui\">dashboard</a><a href=\"/ui/jobs\">jobs</a>\
-         <a href=\"/ui/audit\">audit</a><span class=\"muted\">tenant: {}</span></nav>\
+         <a href=\"/ui/inventory\">inventory</a><a href=\"/ui/audit\">audit</a><span class=\"muted\">tenant: {}</span></nav>\
          {}</body></html>",
         esc(title),
         esc(tenant),
@@ -388,4 +388,225 @@ pub async fn api_policy(
         "policy_version": state.service.policy_version,
         "trust_version": state.service.trust_version,
     })))
+}
+
+// ---------------------------------------------------------------------------
+// Agent inventory (§12): proxied from ingest's token-guarded snapshot feed
+// ---------------------------------------------------------------------------
+
+/// Fetch latest inventory snapshots from the configured ingest upstream.
+async fn fetch_inventory(state: &ApiState) -> Result<Vec<serde_json::Value>, HttpError> {
+    let up = state
+        .ingest_inventory
+        .as_ref()
+        .ok_or_else(|| HttpError::Upstream("inventory upstream not configured".into()))?;
+    let mut req = up.client.get(&up.url);
+    if let Some(token) = &up.token {
+        req = req.header("x-dispatch-token", token);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| HttpError::Upstream(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(HttpError::Upstream(format!(
+            "ingest status {}",
+            resp.status()
+        )));
+    }
+    resp.json::<Vec<serde_json::Value>>()
+        .await
+        .map_err(|e| HttpError::Upstream(e.to_string()))
+}
+
+pub async fn api_inventory(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Result<axum::Json<serde_json::Value>, HttpError> {
+    let (_p, _t) = browser_context(&headers, &state, &params)?;
+    let snapshots = fetch_inventory(&state).await?;
+    Ok(axum::Json(serde_json::json!(snapshots)))
+}
+
+fn jstr<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+fn jarr_len(v: &serde_json::Value, key: &str) -> usize {
+    v.get(key).and_then(|x| x.as_array()).map_or(0, Vec::len)
+}
+
+fn os_summary(result: &serde_json::Value) -> String {
+    let os = result.get("os").cloned().unwrap_or_default();
+    let name = jstr(&os, "pretty_name");
+    if name.is_empty() {
+        "unknown OS".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+pub async fn ui_inventory(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Result<axum::response::Response, HttpError> {
+    let (_p, tenant) = match browser_context(&headers, &state, &params) {
+        Ok(ctx) => ctx,
+        Err(HttpError::Unauthorized) => return Ok(unauthorized_page()),
+        Err(e) => return Err(e),
+    };
+    let body = match fetch_inventory(&state).await {
+        Ok(snapshots) => {
+            let mut rows = String::new();
+            for snap in &snapshots {
+                let agent = jstr(snap, "agent_id");
+                let result = snap.get("result").cloned().unwrap_or_default();
+                rows.push_str(&format!(
+                    "<tr><td><a href=\"/ui/inventory/{}?tenant_id={}\">{}</a></td>\
+                     <td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    esc(agent),
+                    esc(&tenant),
+                    esc(agent),
+                    esc(&os_summary(&result)),
+                    jarr_len(&result, "packages"),
+                    jarr_len(&result, "listening_ports"),
+                    jarr_len(&result, "users"),
+                    jarr_len(&result, "services"),
+                    esc(jstr(snap, "action")),
+                ));
+            }
+            if rows.is_empty() {
+                rows = "<tr><td colspan=\"7\" class=\"muted\">no inventory reported yet — run an `inventory` job on an agent</td></tr>".into();
+            }
+            format!(
+                "<h1>Agent inventory</h1>\
+                 <p class=\"muted\">Latest successful inventory/vuln_assess result per agent, proxied from ingest.</p>\
+                 <table><tr><th>agent</th><th>OS</th><th>packages</th><th>ports</th>\
+                 <th>users</th><th>services</th><th>source</th></tr>{}</table>",
+                rows
+            )
+        }
+        Err(e) => format!(
+            "<h1>Agent inventory</h1><div class=\"card\"><p class=\"bad\">{}</p></div>",
+            esc(&e.to_string())
+        ),
+    };
+    Ok(html_response(page("Inventory", &tenant, &body)))
+}
+
+pub async fn ui_inventory_agent(
+    State(state): State<ApiState>,
+    axum::extract::Path(agent): axum::extract::Path<String>,
+    headers: HeaderMap,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Result<axum::response::Response, HttpError> {
+    let (_p, tenant) = match browser_context(&headers, &state, &params) {
+        Ok(ctx) => ctx,
+        Err(HttpError::Unauthorized) => return Ok(unauthorized_page()),
+        Err(e) => return Err(e),
+    };
+    let snapshots = fetch_inventory(&state).await?;
+    let snap = snapshots
+        .iter()
+        .find(|s| jstr(s, "agent_id") == agent)
+        .ok_or(HttpError::Api(crate::ApiError::NotFound))?;
+    let result = snap.get("result").cloned().unwrap_or_default();
+
+    let os = result.get("os").cloned().unwrap_or_default();
+    let os_rows = [
+        ("pretty name", jstr(&os, "pretty_name")),
+        ("version", jstr(&os, "version_id")),
+        ("kernel", jstr(&os, "kernel")),
+        ("machine", jstr(&os, "machine")),
+    ]
+    .iter()
+    .filter(|(_, v)| !v.is_empty())
+    .map(|(k, v)| format!("<li>{} — {}</li>", esc(k), esc(v)))
+    .collect::<Vec<_>>()
+    .join("");
+
+    let packages = result
+        .get("packages")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut pkg_rows = String::new();
+    for p in &packages {
+        pkg_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td></tr>",
+            esc(jstr(p, "name")),
+            esc(jstr(p, "version"))
+        ));
+    }
+    if pkg_rows.is_empty() {
+        pkg_rows = "<tr><td colspan=\"2\" class=\"muted\">none</td></tr>".into();
+    }
+
+    let ports = result
+        .get("listening_ports")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let port_rows = ports
+        .iter()
+        .map(|p| {
+            format!(
+                "<tr><td>{}/{}</td></tr>",
+                esc(&p.get("port").map(|v| v.to_string()).unwrap_or_default()),
+                esc(jstr(p, "proto"))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    let users = result
+        .get("users")
+        .and_then(|u| u.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let user_rows = users
+        .iter()
+        .map(|u| {
+            format!(
+                "<tr><td>{}</td><td>{}</td></tr>",
+                esc(jstr(u, "name")),
+                esc(&u.get("uid").map(|v| v.to_string()).unwrap_or_default())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    let services = result
+        .get("services")
+        .and_then(|s| s.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let service_items = services
+        .iter()
+        .filter_map(|s| s.as_str())
+        .map(|s| format!("<li>{}</li>", esc(s)))
+        .collect::<Vec<_>>()
+        .join("");
+
+    let body = format!(
+        "<h1>Inventory — {}</h1>\
+         <p class=\"muted\">via {} job {}</p>\
+         <div class=\"card\"><h2>OS</h2><ul>{}</ul></div>\
+         <div class=\"card\"><h2>Packages ({})</h2><table><tr><th>name</th><th>version</th></tr>{}</table></div>\
+         <div class=\"card\"><h2>Listening ports</h2><table><tr><th>port/proto</th></tr>{}</table></div>\
+         <div class=\"card\"><h2>Users</h2><table><tr><th>name</th><th>uid</th></tr>{}</table></div>\
+         <div class=\"card\"><h2>Services</h2><ul>{}</ul></div>",
+        esc(&agent),
+        esc(jstr(snap, "action")),
+        esc(jstr(snap, "job_id")),
+        if os_rows.is_empty() { "<li class=\"muted\">unknown</li>".into() } else { os_rows },
+        packages.len(),
+        pkg_rows,
+        if port_rows.is_empty() { "<tr><td class=\"muted\">none</td></tr>".into() } else { port_rows },
+        if user_rows.is_empty() { "<tr><td class=\"muted\">none</td></tr>".into() } else { user_rows },
+        if service_items.is_empty() { "<li class=\"muted\">none</li>".into() } else { service_items },
+    );
+    Ok(html_response(page("Inventory", &tenant, &body)))
 }

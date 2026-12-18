@@ -5,7 +5,7 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 209 passing (`cargo test --workspace`)
+**Workspace tests:** 212 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 **Supply-chain gates:** `cargo deny check` and `cargo audit` exit 0
 (`deny.toml`, `.cargo/audit.toml`)
@@ -152,13 +152,16 @@ signed staged rollout + kill-switch rollback).
   pages with **zero JavaScript** (`script-src 'none'` CSP) deep-linking to the
   `/jobs/{id}` approval ceremony, plus tenant-scoped JSON read endpoints
   (`/api/jobs`, `/api/jobs/{id}`, `/api/audit` gated by `audit.read`,
-  `/api/vuln/status`, `/api/policy`). Browser auth reuses the API identity
-  pipeline; `lab_auth` accepts `?principal=`/`?tenant_id=` query fallback.
-- Tests: 54 lib tests, including HTTP coverage for ingestion authz,
+  `/api/vuln/status`, `/api/policy`, `/api/inventory`). Browser auth reuses
+  the API identity pipeline; `lab_auth` accepts `?principal=`/`?tenant_id=`
+  query fallback. `/ui/inventory` (+ per-agent detail) proxies ingest's
+  `GET /inventory` snapshot feed via `INGEST_INVENTORY_URL`/`INGEST_TOKEN`/
+  `INGEST_CA_BUNDLE`.
+- Tests: 56 lib tests, including HTTP coverage for ingestion authz,
   validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
 the `/ui` + `/api` read surface.
 
-Total workspace tests: **209** (`cargo test --workspace`).
+Total workspace tests: **212** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -176,9 +179,12 @@ Total workspace tests: **209** (`cargo test --workspace`).
   sequence/`prev_hash` linkage and hybrid signatures against the
   enrollment-bound audit identity key before storing — edited or deleted
   entries are rejected. The agent daemon uploads new entries every poll with
-  a persisted `audit-upload.seq` cursor.
-- Tests: 14 lib (incl. audit chain/tamper/binding) + 3 transport handshake +
-  2 HTTP integration.
+  a persisted `audit-upload.seq` cursor. Successful `inventory`/`vuln_assess`
+  results are retained per agent as inventory snapshots, exposed read-only via
+  token-guarded `GET /inventory` on the enroll listener (lab shim; production
+  needs an authenticated internal channel).
+- Tests: 15 lib (incl. audit chain/tamper/binding, inventory snapshots) +
+  3 transport handshake + 2 HTTP integration.
 
 ### `agent` — mTLS transport/client (§7)
 - Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,

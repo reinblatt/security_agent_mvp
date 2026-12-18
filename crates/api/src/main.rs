@@ -295,6 +295,37 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Optional ingest upstream for agent inventory snapshots (§12). The URL
+    // points at ingest's token-guarded `GET /inventory`; `INGEST_CA_BUNDLE`
+    // trusts the lab private CA when the endpoint is HTTPS.
+    let ingest_inventory = match arg("INGEST_INVENTORY_URL") {
+        Some(url) => {
+            let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5));
+            if let Some(ca_path) = arg("INGEST_CA_BUNDLE") {
+                match std::fs::read(&ca_path).and_then(|pem| {
+                    reqwest::Certificate::from_pem(&pem).map_err(std::io::Error::other)
+                }) {
+                    Ok(cert) => builder = builder.add_root_certificate(cert),
+                    Err(e) => {
+                        eprintln!("ingest ca bundle {ca_path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            match builder.build() {
+                Ok(client) => Some(api::http::IngestUpstream {
+                    url,
+                    token: arg("INGEST_TOKEN"),
+                    client,
+                }),
+                Err(e) => {
+                    eprintln!("ingest client: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => None,
+    };
     let state = ApiState {
         service,
         signer: Arc::new(signer_client),
@@ -302,6 +333,7 @@ async fn main() -> ExitCode {
         lab_auth,
         api_keys,
         oidc,
+        ingest_inventory,
     };
     let app: Router = api::http::router(state);
 

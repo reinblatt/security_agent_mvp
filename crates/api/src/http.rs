@@ -86,6 +86,19 @@ impl ApiKeyRegistry {
     }
 }
 
+/// Optional upstream for agent inventory snapshots. The ingest service
+/// exposes `GET /inventory` behind the shared lab dispatch token; the API
+/// proxies it for `/api/inventory` and `/ui/inventory`. `None` disables the
+/// endpoints (they report "not configured" rather than failing silently).
+#[derive(Clone)]
+pub struct IngestUpstream {
+    /// Full URL of the ingest inventory endpoint.
+    pub url: String,
+    /// Shared `x-dispatch-token` value (lab shim guard).
+    pub token: Option<String>,
+    pub client: Client,
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub service: ApiService,
@@ -98,6 +111,7 @@ pub struct ApiState {
     pub lab_auth: bool,
     pub api_keys: Option<ApiKeyRegistry>,
     pub oidc: Option<OidcConfig>,
+    pub ingest_inventory: Option<IngestUpstream>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -161,6 +175,8 @@ pub enum HttpError {
     Api(#[from] ApiError),
     #[error("signer: {0}")]
     Signer(String),
+    #[error("upstream: {0}")]
+    Upstream(String),
     #[error("now_unavailable")]
     NowUnavailable,
 }
@@ -175,7 +191,9 @@ impl axum::response::IntoResponse for HttpError {
             }
             HttpError::Api(ApiError::Rbac(_)) => StatusCode::FORBIDDEN,
             HttpError::Api(_) => StatusCode::BAD_REQUEST,
-            HttpError::Signer(_) | HttpError::NowUnavailable => StatusCode::INTERNAL_SERVER_ERROR,
+            HttpError::Signer(_) | HttpError::NowUnavailable | HttpError::Upstream(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         (
             status,
@@ -220,6 +238,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/audit", get(crate::ui::api_audit))
         .route("/api/vuln/status", get(crate::ui::api_vuln_status))
         .route("/api/policy", get(crate::ui::api_policy))
+        .route("/api/inventory", get(crate::ui::api_inventory))
+        .route("/ui/inventory", get(crate::ui::ui_inventory))
+        .route("/ui/inventory/{agent}", get(crate::ui::ui_inventory_agent))
         .route("/vuln/assess", post(vuln_assess))
         .route(
             "/vuln/seed",
@@ -781,6 +802,7 @@ mod tests {
             lab_auth: true,
             api_keys: None,
             oidc: None,
+            ingest_inventory: None,
         }
     }
 
@@ -870,6 +892,7 @@ mod tests {
                 }],
             }),
             oidc: None,
+            ingest_inventory: None,
         };
         let headers = HeaderMap::from_iter([
             (
@@ -1076,6 +1099,7 @@ mod tests {
             lab_auth: true,
             api_keys: None,
             oidc: None,
+            ingest_inventory: None,
         });
         let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body).await;
         assert_eq!(status, StatusCode::OK, "body={resp}");
@@ -1121,6 +1145,7 @@ mod tests {
             lab_auth: true,
             api_keys: None,
             oidc: None,
+            ingest_inventory: None,
         }
     }
 
@@ -1241,6 +1266,7 @@ mod tests {
             lab_auth: true,
             api_keys: None,
             oidc: None,
+            ingest_inventory: None,
         }
     }
 
@@ -1428,5 +1454,110 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(p["policy_version"], 7);
         assert_eq!(p["trust_version"], 9);
+    }
+
+    /// Serve `body` as JSON on every loopback connection (test upstream).
+    fn serve_json(body: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { break };
+                let mut buf = [0u8; 8192];
+                let _ = std::io::Read::read(&mut sock, &mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = std::io::Write::write_all(&mut sock, resp.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}/inventory")
+    }
+
+    const INVENTORY_JSON: &str = r#"[{"agent_id":"A1","job_id":"j1","action":"inventory","result":{"os":{"pretty_name":"Ubuntu 24.04","kernel":"6.8"},"packages":[{"name":"bash","version":"5.2.15"},{"name":"openssl","version":"3.0.13"}],"listening_ports":[{"port":22,"proto":"tcp"}],"users":[{"name":"root","uid":0}],"services":["ssh","cron"]}}]"#;
+
+    async fn inventory_state() -> ApiState {
+        let mut st = ui_state().await;
+        st.ingest_inventory = Some(IngestUpstream {
+            url: serve_json(INVENTORY_JSON),
+            token: Some("lab-token".into()),
+            client: Client::new(),
+        });
+        st
+    }
+
+    #[tokio::test]
+    async fn inventory_endpoints_proxy_ingest_upstream() {
+        let app = router(inventory_state().await);
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let q = qprincipal(&ai);
+
+        // JSON API passes the snapshot through.
+        let (status, body) = get(
+            &app,
+            &format!("/api/inventory?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let snaps = body.as_array().unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0]["agent_id"], "A1");
+        assert_eq!(snaps[0]["result"]["packages"][0]["name"], "bash");
+
+        // UI list summarizes per agent.
+        let (status, html) =
+            get_html(&app, &format!("/ui/inventory?tenant_id=t1&principal={q}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Ubuntu 24.04"));
+        assert!(html.contains("/ui/inventory/A1"));
+
+        // UI detail renders packages/ports/users/services.
+        let (status, html) = get_html(
+            &app,
+            &format!("/ui/inventory/A1?tenant_id=t1&principal={q}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("bash"));
+        assert!(html.contains("5.2.15"));
+        assert!(html.contains("22/tcp"));
+        assert!(html.contains("root"));
+        assert!(html.contains("ssh"));
+
+        // Unknown agent -> 404.
+        let (status, _) = get_html(
+            &app,
+            &format!("/ui/inventory/NOPE?tenant_id=t1&principal={q}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn inventory_without_upstream_reports_error() {
+        let app = router(ui_state().await);
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let q = qprincipal(&ai);
+        let (status, _) = get(
+            &app,
+            &format!("/api/inventory?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, html) =
+            get_html(&app, &format!("/ui/inventory?tenant_id=t1&principal={q}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("not configured"));
     }
 }

@@ -122,16 +122,7 @@ where
         ("POST", "/dispatch") if allow_dispatch => {
             // Lab-only control-plane shim: requires the shared dispatch token.
             // Disabled entirely when no token is configured.
-            let expected = svc.lock().await.dispatch_token().map(str::to_string);
-            let presented = headers
-                .iter()
-                .find(|(k, _)| k == "x-dispatch-token")
-                .map(|(_, v)| v.clone());
-            let authorized = match (&expected, &presented) {
-                (Some(exp), Some(pres)) => pki::constant_time_eq(exp.as_bytes(), pres.as_bytes()),
-                _ => false,
-            };
-            if !authorized {
+            if !dispatch_authorized(svc, &headers).await {
                 ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
             } else {
                 match serde_json::from_str::<DispatchRequest>(body) {
@@ -144,6 +135,21 @@ where
                     }
                     Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
                 }
+            }
+        }
+        // Control-plane read shim (lab): latest inventory snapshot per agent.
+        // Same shared-token guard as /dispatch; production replaces this with
+        // an authenticated internal channel.
+        ("GET", "/inventory") if allow_dispatch => {
+            if !dispatch_authorized(svc, &headers).await {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                let svc = svc.lock().await;
+                (
+                    "200 OK",
+                    serde_json::to_string(&svc.inventory_snapshots())
+                        .unwrap_or_else(|_| "[]".into()),
+                )
             }
         }
         ("POST", "/agent/result") => match serde_json::from_str::<JobResultReport>(body) {
@@ -211,6 +217,23 @@ where
     );
     stream.write_all(resp.as_bytes()).await?;
     Ok(())
+}
+
+/// Shared-token guard for the lab-only control-plane shims (`/dispatch`,
+/// `/inventory`). Fails closed when no token is configured.
+async fn dispatch_authorized(
+    svc: &Arc<Mutex<IngestService>>,
+    headers: &[(String, String)],
+) -> bool {
+    let expected = svc.lock().await.dispatch_token().map(str::to_string);
+    let presented = headers
+        .iter()
+        .find(|(k, _)| k == "x-dispatch-token")
+        .map(|(_, v)| v.clone());
+    match (&expected, &presented) {
+        (Some(exp), Some(pres)) => pki::constant_time_eq(exp.as_bytes(), pres.as_bytes()),
+        _ => false,
+    }
 }
 
 fn err_response(e: IngestError) -> (&'static str, String) {

@@ -22,6 +22,7 @@ use pki::{
 use proto::audit::AuditUpload;
 use proto::{AgentJobs, Envelope, JobResultReport};
 pub use proto::{EnrollResponse, RenewRequest, RenewResponse};
+use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use thiserror::Error;
 
@@ -63,6 +64,19 @@ pub struct IngestService {
     audit_heads: BTreeMap<String, audit::AuditHead>,
     /// Verified audit entries per agent, in upload order.
     audit_entries: BTreeMap<String, Vec<proto::AuditEntry>>,
+    /// Latest successful inventory report per agent (§12 inventory view).
+    inventory: BTreeMap<String, InventorySnapshot>,
+}
+
+/// Latest inventory result an agent posted via `POST /agent/result`.
+#[derive(Clone, Debug, Serialize)]
+pub struct InventorySnapshot {
+    pub agent_id: String,
+    pub job_id: String,
+    /// `inventory` or `vuln_assess` — both return the same payload shape.
+    pub action: String,
+    /// The agent's `Inventory` JSON (os/packages/ports/users/services).
+    pub result: serde_json::Value,
 }
 
 impl IngestService {
@@ -79,6 +93,7 @@ impl IngestService {
             trust_domain: String::new(),
             audit_heads: BTreeMap::new(),
             audit_entries: BTreeMap::new(),
+            inventory: BTreeMap::new(),
         }
     }
 
@@ -155,8 +170,34 @@ impl IngestService {
                 return Err(IngestError::IdentityMismatch);
             }
         }
+        // Keep the newest successful inventory payload per agent for the
+        // control-plane inventory view (§12). `vuln_assess` returns the same
+        // `Inventory` shape, so both count.
+        if report.decision == "succeeded"
+            && matches!(
+                report.action,
+                proto::Action::Inventory | proto::Action::VulnAssess
+            )
+        {
+            if let Some(result) = report.result.clone() {
+                self.inventory.insert(
+                    agent_id.to_string(),
+                    InventorySnapshot {
+                        agent_id: agent_id.to_string(),
+                        job_id: report.job_id.clone(),
+                        action: report.action.as_str().to_string(),
+                        result,
+                    },
+                );
+            }
+        }
         self.results.insert(report.job_id.clone(), report);
         Ok(())
+    }
+
+    /// Latest inventory snapshot per agent (control-plane read path).
+    pub fn inventory_snapshots(&self) -> Vec<InventorySnapshot> {
+        self.inventory.values().cloned().collect()
     }
 
     /// `POST /agent/audit` (§13): verify a batch of chain entries against the
@@ -536,6 +577,52 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err, IngestError::IdentityMismatch);
+    }
+
+    fn inventory_report(job_id: &str, decision: &str) -> JobResultReport {
+        JobResultReport {
+            job_id: job_id.into(),
+            action: proto::Action::Inventory,
+            decision: decision.into(),
+            reason: None,
+            result_digest: None,
+            result: Some(serde_json::json!({
+                "os": {"pretty_name": "Ubuntu 24.04"},
+                "packages": [{"name": "bash", "version": "5.2.15"}],
+                "listening_ports": [],
+                "users": [],
+                "services": []
+            })),
+        }
+    }
+
+    #[test]
+    fn inventory_snapshot_tracks_latest_success_per_agent() {
+        let mut svc = IngestService::new("bundle");
+        assert!(svc.inventory_snapshots().is_empty());
+
+        // Failed results never become snapshots.
+        svc.record_result("A1", inventory_report("j-fail", "failed"))
+            .unwrap();
+        assert!(svc.inventory_snapshots().is_empty());
+
+        svc.record_result("A1", inventory_report("j-1", "succeeded"))
+            .unwrap();
+        let snaps = svc.inventory_snapshots();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].agent_id, "A1");
+        assert_eq!(snaps[0].job_id, "j-1");
+        assert_eq!(snaps[0].action, "inventory");
+
+        // A newer success replaces the snapshot for that agent only.
+        svc.record_result("A2", inventory_report("j-2", "succeeded"))
+            .unwrap();
+        svc.record_result("A1", inventory_report("j-3", "succeeded"))
+            .unwrap();
+        let snaps = svc.inventory_snapshots();
+        assert_eq!(snaps.len(), 2);
+        let a1 = snaps.iter().find(|s| s.agent_id == "A1").unwrap();
+        assert_eq!(a1.job_id, "j-3");
     }
 
     #[test]
