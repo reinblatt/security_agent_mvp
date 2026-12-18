@@ -563,7 +563,7 @@ pub fn parse_params(
 mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
-    use axum::http::Request;
+    use axum::http::{HeaderName, Request};
     use proto::{Action, PrincipalKind};
     use serde_json::json;
     use tower::ServiceExt;
@@ -676,7 +676,10 @@ mod tests {
                 header::AUTHORIZATION,
                 "Bearer test-api-key".parse().unwrap(),
             ),
-            ("x-safe-tenant", "tenant-a".parse().unwrap()),
+            (
+                HeaderName::from_static("x-safe-tenant"),
+                "tenant-a".parse().unwrap(),
+            ),
         ]);
         let (principal, tenant) = authenticated_context(&headers, &state).unwrap();
         assert_eq!(principal.id, "ai-api");
@@ -687,7 +690,10 @@ mod tests {
                 header::AUTHORIZATION,
                 "Bearer test-api-key".parse().unwrap(),
             ),
-            ("x-safe-tenant", "tenant-b".parse().unwrap()),
+            (
+                HeaderName::from_static("x-safe-tenant"),
+                "tenant-b".parse().unwrap(),
+            ),
         ]);
         assert!(authenticated_context(&wrong_tenant, &state).is_err());
     }
