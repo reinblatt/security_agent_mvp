@@ -16,7 +16,7 @@
 //! * `action` is an enum, not a free-form string, and `params` is parsed
 //!   according to `action` so a mismatched params/action pair is rejected.
 
-use serde::de::{self, DeserializeOwned};
+use serde::de;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -332,25 +332,134 @@ impl ActionParams {
     /// Parse `params` against the declared `action`, rejecting unknown fields
     /// and any params that belong to a different action.
     pub fn from_value(action: Action, value: serde_json::Value) -> Result<Self, ProtoError> {
-        fn conv<T: DeserializeOwned>(
+        fn mismatch(action: Action, message: impl Into<String>) -> ProtoError {
+            ProtoError::ParamsMismatch {
+                action: action.as_str().to_string(),
+                message: message.into(),
+            }
+        }
+
+        fn object(
             action: Action,
             value: serde_json::Value,
-        ) -> Result<T, ProtoError> {
-            serde_json::from_value(value).map_err(|e| ProtoError::ParamsMismatch {
-                action: action.as_str().to_string(),
-                message: e.to_string(),
-            })
+            allowed: &[&str],
+        ) -> Result<serde_json::Map<String, serde_json::Value>, ProtoError> {
+            let object = value
+                .as_object()
+                .ok_or_else(|| mismatch(action, "params must be an object"))?
+                .clone();
+            if let Some(field) = object
+                .keys()
+                .find(|field| !allowed.contains(&field.as_str()))
+            {
+                return Err(mismatch(action, format!("unknown field: {field}")));
+            }
+            Ok(object)
         }
+
+        fn required_string(
+            action: Action,
+            object: &serde_json::Map<String, serde_json::Value>,
+            field: &str,
+        ) -> Result<String, ProtoError> {
+            object
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| mismatch(action, format!("{field} must be a string")))
+        }
+
+        fn optional_i64(
+            action: Action,
+            object: &serde_json::Map<String, serde_json::Value>,
+            field: &str,
+        ) -> Result<Option<i64>, ProtoError> {
+            match object.get(field) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(value) => value
+                    .as_i64()
+                    .map(Some)
+                    .ok_or_else(|| mismatch(action, format!("{field} must be an integer"))),
+            }
+        }
+
         Ok(match action {
-            Action::DiagnoseHost => ActionParams::DiagnoseHost(conv(action, value)?),
-            Action::FetchFile => ActionParams::FetchFile(conv(action, value)?),
-            Action::Inventory => ActionParams::Inventory(conv(action, value)?),
-            Action::VulnAssess => ActionParams::VulnAssess(conv(action, value)?),
-            Action::PatchHost => ActionParams::PatchHost(conv(action, value)?),
-            Action::ApplyPatch => ActionParams::ApplyPatch(conv(action, value)?),
-            Action::RollbackPatch => ActionParams::RollbackPatch(conv(action, value)?),
-            Action::RestartService => ActionParams::RestartService(conv(action, value)?),
-            Action::DeployUpatch => ActionParams::DeployUpatch(conv(action, value)?),
+            Action::DiagnoseHost => {
+                let object = object(action, value, &["symptom"])?;
+                let symptom = match object.get("symptom") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| mismatch(action, "symptom must be a string"))?,
+                    ),
+                };
+                ActionParams::DiagnoseHost(DiagnoseParams { symptom })
+            }
+            Action::FetchFile => {
+                let object = object(action, value, &["path"])?;
+                ActionParams::FetchFile(FetchFileParams {
+                    path: required_string(action, &object, "path")?,
+                })
+            }
+            Action::Inventory => {
+                object(action, value, &[])?;
+                ActionParams::Inventory(InventoryParams {})
+            }
+            Action::VulnAssess => {
+                object(action, value, &[])?;
+                ActionParams::VulnAssess(VulnAssessParams {})
+            }
+            Action::PatchHost => {
+                let object = object(action, value, &["scope", "window"])?;
+                let scope = match required_string(action, &object, "scope")?.as_str() {
+                    "security" => PatchScope::Security,
+                    "all" => PatchScope::All,
+                    _ => return Err(mismatch(action, "scope must be security or all")),
+                };
+                ActionParams::PatchHost(PatchHostParams {
+                    scope,
+                    window: optional_i64(action, &object, "window")?,
+                })
+            }
+            Action::ApplyPatch => {
+                let object = object(action, value, &["cve_id", "packages"])?;
+                let packages = object
+                    .get("packages")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| mismatch(action, "packages must be an array"))?
+                    .iter()
+                    .map(|package| {
+                        package
+                            .as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| mismatch(action, "packages must contain strings"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                ActionParams::ApplyPatch(ApplyPatchParams {
+                    cve_id: required_string(action, &object, "cve_id")?,
+                    packages,
+                })
+            }
+            Action::RollbackPatch => {
+                let object = object(action, value, &["snapshot_id"])?;
+                ActionParams::RollbackPatch(RollbackPatchParams {
+                    snapshot_id: required_string(action, &object, "snapshot_id")?,
+                })
+            }
+            Action::RestartService => {
+                let object = object(action, value, &["name"])?;
+                ActionParams::RestartService(RestartServiceParams {
+                    name: required_string(action, &object, "name")?,
+                })
+            }
+            Action::DeployUpatch => {
+                let object = object(action, value, &["manifest"])?;
+                ActionParams::DeployUpatch(DeployUpatchParams {
+                    manifest: required_string(action, &object, "manifest")?,
+                })
+            }
         })
     }
 }
