@@ -24,6 +24,7 @@ pub mod nvd;
 pub mod rbac;
 pub mod service;
 pub mod store;
+pub mod ui;
 pub mod vuln;
 
 pub use http::{ApiState, ErrorResponse, HttpError};

@@ -24,6 +24,9 @@
 ## Phase 8
 - Vuln seed/catalog can be loaded from files (`*_PATH`) or fetched over HTTP(S) (`*_URL`, 30 s timeout, 16 MiB cap) at startup, and hot-swapped at runtime via authenticated `POST /vuln/seed` / `POST /vuln/catalog` requiring the new `vuln_data.edit` RBAC permission. Assessment still fails closed until both halves are loaded. `/vuln/assess` returns ready-to-submit `apply_patch` proposals per candidate.
 
+## UI approach
+- Two-surface model (matches industry step-up-auth pattern): the approval ceremony stays a thin static HTML+JS(+WASM) page under strict CSP signing exact payload bytes; the daily-driver control plane is server-rendered read-only pages (`/ui`: dashboard, jobs, audit) with **no JavaScript** and `script-src 'none'`. A React SPA was deferred — `/api/*` JSON endpoints (tenant-scoped jobs/audit/vuln-status/policy) are the shared backend a future SPA consumes. Browser auth uses the same identity pipeline; `lab_auth` mode accepts `?principal=`/`?tenant_id=` query params as a fallback since browsers cannot set headers — production gets identity from the authenticating proxy.
+
 ## Code-review hardening (external review findings)
 - `fetch_file` now opens `O_NOFOLLOW` (Unix), stats and reads through the same descriptor, and treats the canonicalized path as the authoritative policy check — non-canonical spellings of allowlisted files work, symlink escapes are refused. Acceptance accepts the raw or lexically-normalized spelling; execution re-checks canonical.
 - Patch scope/package policy is re-checked inside `agent-actions` at execution time (not only at acceptance), and `rollback_patch` re-validates snapshot package names against the live policy — a downward policy rotation cannot resurrect removed packages.

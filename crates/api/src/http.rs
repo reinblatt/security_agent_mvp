@@ -208,6 +208,18 @@ pub fn router(state: ApiState) -> Router {
         .route("/console/app.css", get(console_app_css))
         .route("/console/webauthn", get(console_webauthn_config))
         .route("/console/attestation", post(console_attestation))
+        // Operator read UI: server-rendered, no JavaScript (§12).
+        .route("/ui", get(crate::ui::ui_index))
+        .route("/ui/jobs", get(crate::ui::ui_jobs))
+        .route("/ui/jobs/{id}", get(crate::ui::ui_job))
+        .route("/ui/audit", get(crate::ui::ui_audit))
+        .route("/ui/app.css", get(crate::ui::ui_css))
+        // JSON read API for the UI (and a future SPA).
+        .route("/api/jobs", get(crate::ui::api_jobs))
+        .route("/api/jobs/{id}", get(crate::ui::api_job))
+        .route("/api/audit", get(crate::ui::api_audit))
+        .route("/api/vuln/status", get(crate::ui::api_vuln_status))
+        .route("/api/policy", get(crate::ui::api_policy))
         .route("/vuln/assess", post(vuln_assess))
         .route(
             "/vuln/seed",
@@ -489,6 +501,29 @@ fn authenticated_context(
 
 fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
     Ok(authenticated_context(headers, state)?.0)
+}
+
+/// Identity for browser-facing endpoints (`/ui`, `/api`). Header/Bearer auth
+/// is tried first; when `lab_auth` is enabled, `?principal=<json>&tenant_id=<t>`
+/// query params are accepted as a fallback because browsers cannot set
+/// headers on navigation. The fallback exists only in lab mode — production
+/// identity always arrives via the authenticating proxy.
+pub(crate) fn browser_context(
+    headers: &HeaderMap,
+    state: &ApiState,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<(Principal, String), HttpError> {
+    match authenticated_context(headers, state) {
+        Ok(ctx) => Ok(ctx),
+        Err(HttpError::Unauthorized) if state.lab_auth => {
+            let tenant = params.get("tenant_id").ok_or(HttpError::Unauthorized)?;
+            let raw = params.get("principal").ok_or(HttpError::Unauthorized)?;
+            let principal: Principal =
+                serde_json::from_str(raw).map_err(|_| HttpError::Unauthorized)?;
+            Ok((principal, tenant.clone()))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn tenant(headers: &HeaderMap, state: &ApiState) -> Result<String, HttpError> {
@@ -1179,5 +1214,219 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(rec["action"], "apply_patch");
         assert_eq!(rec["requested_by"]["id"], "ai-1");
+    }
+
+    // ---- Operator UI / JSON read API (§12) ----
+
+    async fn ui_state() -> ApiState {
+        let svc = ApiService::new("https://console.example", 7, 9);
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let admin = Principal {
+            kind: PrincipalKind::Human,
+            id: "admin".into(),
+        };
+        svc.grant(ai, crate::Permission::Propose(Action::RestartService))
+            .await
+            .unwrap();
+        svc.grant(admin.clone(), crate::Permission::AuditRead)
+            .await
+            .unwrap();
+        ApiState {
+            service: svc,
+            signer: Arc::new(Client::new()),
+            signer_url: "http://127.0.0.1:1".into(),
+            lab_auth: true,
+            api_keys: None,
+            oidc: None,
+        }
+    }
+
+    async fn get_html(app: &Router, uri: &str) -> (StatusCode, String) {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// Percent-encode a JSON principal for use as a `?principal=` query param.
+    fn qprincipal(p: &Principal) -> String {
+        serde_json::to_string(p)
+            .unwrap()
+            .replace('%', "%25")
+            .replace('{', "%7B")
+            .replace('}', "%7D")
+            .replace('"', "%22")
+            .replace(':', "%3A")
+            .replace(',', "%2C")
+    }
+
+    async fn propose_job(app: &Router) -> String {
+        let call = json!({
+            "tenant_id": "t1", "agent_id": "a1", "env": "prod",
+            "params": {"name": "nginx"}, "requested_by": {"kind": "ai_agent", "id": "ai-1"}
+        });
+        let (status, body) =
+            post(app, "/mcp/tools/restart_service", Some(&ai_header()), call).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        body["job_id"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn ui_jobs_lists_tenant_jobs_with_strict_csp() {
+        let app = router(ui_state().await);
+        let job_id = propose_job(&app).await;
+
+        // No identity at all -> 401.
+        let (status, _) = get_html(&app, "/ui/jobs?tenant_id=t1").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Lab query-param principal (browser navigation cannot set headers).
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let uri = format!("/ui/jobs?tenant_id=t1&principal={}", qprincipal(&ai));
+        let (status, html) = get_html(&app, &uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("restart_service"));
+        assert!(html.contains(&job_id[..12]));
+        assert!(html.contains("awaiting_approval"));
+
+        // Detail page links into the approval ceremony.
+        let detail_uri = format!(
+            "/ui/jobs/{job_id}?tenant_id=t1&principal={}",
+            qprincipal(&ai)
+        );
+        let (status, html) = get_html(&app, &detail_uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains(&format!("/jobs/{job_id}?tenant_id=t1")));
+
+        // CSP: no scripts on operator pages.
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(csp.contains("script-src 'none'") || csp.contains("default-src 'none'"));
+        assert!(!csp.contains("wasm-unsafe-eval"));
+    }
+
+    #[tokio::test]
+    async fn ui_audit_requires_audit_read_permission() {
+        let app = router(ui_state().await);
+        propose_job(&app).await;
+
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let ai_uri = format!("/ui/audit?tenant_id=t1&principal={}", qprincipal(&ai));
+        let (status, _) = get_html(&app, &ai_uri).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let admin = Principal {
+            kind: PrincipalKind::Human,
+            id: "admin".into(),
+        };
+        let admin_uri = format!("/ui/audit?tenant_id=t1&principal={}", qprincipal(&admin));
+        let (status, html) = get_html(&app, &admin_uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("proposed"));
+        assert!(html.contains("restart_service"));
+    }
+
+    #[tokio::test]
+    async fn api_read_endpoints_return_tenant_scoped_json() {
+        let app = router(ui_state().await);
+        let job_id = propose_job(&app).await;
+        let ai = Principal {
+            kind: PrincipalKind::AiAgent,
+            id: "ai-1".into(),
+        };
+        let q = qprincipal(&ai);
+
+        // Job list: envelope/approvals stripped for payload size.
+        let (status, body) =
+            get(&app, &format!("/api/jobs?tenant_id=t1&principal={q}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let jobs = body.as_array().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["id"], job_id);
+        assert!(jobs[0].get("envelope").is_none());
+
+        // Detail keeps the record.
+        let (status, rec) = get(
+            &app,
+            &format!("/api/jobs/{job_id}?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rec["state"], "awaiting_approval");
+
+        // Other tenant sees nothing.
+        let (status, body) =
+            get(&app, &format!("/api/jobs?tenant_id=t2&principal={q}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.as_array().unwrap().len(), 0);
+
+        // Audit: ai lacks AuditRead -> 403; admin -> events.
+        let (status, _) = get(
+            &app,
+            &format!("/api/audit?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let admin = Principal {
+            kind: PrincipalKind::Human,
+            id: "admin".into(),
+        };
+        let qa = qprincipal(&admin);
+        let (status, events) = get(
+            &app,
+            &format!("/api/audit?tenant_id=t1&principal={qa}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["decision"] == "proposed"));
+
+        // Status/policy endpoints.
+        let (status, v) = get(
+            &app,
+            &format!("/api/vuln/status?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["loaded"], false);
+        let (status, p) = get(
+            &app,
+            &format!("/api/policy?tenant_id=t1&principal={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(p["policy_version"], 7);
+        assert_eq!(p["trust_version"], 9);
     }
 }

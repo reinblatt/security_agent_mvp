@@ -5,7 +5,7 @@ Update the checklist whenever implementation or acceptance status changes.
 
 **Last updated:** December 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
-**Workspace tests:** 206 passing (`cargo test --workspace`)
+**Workspace tests:** 209 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
 **Supply-chain gates:** `cargo deny check` and `cargo audit` exit 0
 (`deny.toml`, `.cargo/audit.toml`)
@@ -148,10 +148,17 @@ signed staged rollout + kill-switch rollback).
   and `POST /vuln/catalog` gated by the `vuln_data.edit` permission. Assessment
   fails closed until both halves are loaded. `/vuln/assess` returns
   `findings`, `candidates`, and ready-to-submit `apply_patch` `proposals`.
-- Tests: 51 lib tests, including HTTP coverage for ingestion authz,
-  validation, hot-swap, and the assess → propose → `awaiting_approval` flow.
+- `ui`: operator read surface — server-rendered `/ui` dashboard/jobs/audit
+  pages with **zero JavaScript** (`script-src 'none'` CSP) deep-linking to the
+  `/jobs/{id}` approval ceremony, plus tenant-scoped JSON read endpoints
+  (`/api/jobs`, `/api/jobs/{id}`, `/api/audit` gated by `audit.read`,
+  `/api/vuln/status`, `/api/policy`). Browser auth reuses the API identity
+  pipeline; `lab_auth` accepts `?principal=`/`?tenant_id=` query fallback.
+- Tests: 54 lib tests, including HTTP coverage for ingestion authz,
+  validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
+the `/ui` + `/api` read surface.
 
-Total workspace tests: **206** (`cargo test --workspace`).
+Total workspace tests: **209** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,

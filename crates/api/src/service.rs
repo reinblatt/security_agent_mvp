@@ -254,6 +254,29 @@ impl ApiService {
         self.store.get_job(id).await
     }
 
+    /// All jobs for one tenant, oldest first (§12 operator read API).
+    pub async fn list_jobs(&self, tenant_id: &str) -> Result<Vec<JobRecord>, ApiError> {
+        Ok(self
+            .store
+            .list_jobs()
+            .await?
+            .into_iter()
+            .filter(|j| j.tenant_id == tenant_id)
+            .collect())
+    }
+
+    /// `(seed_version, catalog_version)`; `None` when that half is not loaded.
+    pub fn vuln_status(&self) -> (Option<u64>, Option<u64>) {
+        let seed = self.vuln_seed.read().unwrap().as_ref().map(|s| s.version);
+        let catalog = self
+            .patch_catalog
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.version);
+        (seed, catalog)
+    }
+
     pub async fn get_job_for_tenant(
         &self,
         id: &str,

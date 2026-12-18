@@ -37,6 +37,10 @@ test counts.
   - [ ] Rocky SELinux enforcement acceptance
 - [~] Phase 4 — API, RBAC, MCP, console, signer
   - [x] Axum HTTP/MCP/console routes
+  - [x] Operator read UI + JSON read API: server-rendered `/ui` pages
+    (dashboard/jobs/audit, zero JavaScript, `script-src 'none'`) and
+    tenant-scoped `/api/*` endpoints; approval stays on the strict-CSP
+    ceremony console. SPA deferred — `/api/*` is the shared backend
   - [x] RBAC and job state machine
   - [x] PostgreSQL migrations and restart persistence smoke
   - [x] API-key and lab identity modes
