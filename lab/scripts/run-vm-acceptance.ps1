@@ -1,6 +1,7 @@
 param(
     [switch]$Up,
-    [switch]$SnapshotSmoke
+    [switch]$SnapshotSmoke,
+    [switch]$RebootSmoke
 )
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
@@ -21,10 +22,21 @@ Write-Host "[vm] validating VM acceptance topology"
 & $vagrantExe validate
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if ($Up) {
+if ($Up -or $SnapshotSmoke -or $RebootSmoke) {
     Write-Host "[vm] booting Ubuntu 24.04 acceptance host"
     & $vagrantExe up ubuntu2404 --provider=virtualbox
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+if ($RebootSmoke) {
+    Write-Host "[vm] reboot smoke"
+    & $vagrantExe ssh ubuntu2404 -c 'sudo touch /var/lib/safe-endpoint-reboot-marker'
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $vagrantExe reload ubuntu2404
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $vagrantExe ssh ubuntu2404 -c 'test -e /var/lib/safe-endpoint-reboot-marker && sudo rm -f /var/lib/safe-endpoint-reboot-marker'
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "[vm] reboot preserved and cleaned VM marker"
 }
 
 if ($SnapshotSmoke) {
