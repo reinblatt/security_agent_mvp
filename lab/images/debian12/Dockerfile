@@ -1,4 +1,4 @@
-FROM debian:12
+FROM debian:13.8
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl openssl jq iproute2 procps systemd \
  && rm -rf /var/lib/apt/lists/*
