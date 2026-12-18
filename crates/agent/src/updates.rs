@@ -217,7 +217,7 @@ impl WasmExecutor for WasmtimeExecutor {
     fn call(&mut self, func: &str) -> Result<(), WasmLoadError> {
         let module = self.module.as_ref().ok_or(WasmLoadError::NotVerified)?;
 
-        let mut wasi = wasmtime_wasi::p2::WasiCtxBuilder::new();
+        let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();
         for pre in &self.preopens {
             wasi.preopened_dir(
                 &pre.host,

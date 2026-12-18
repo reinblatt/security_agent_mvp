@@ -77,8 +77,8 @@ hyper = "1.10.1"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "postgres", "json", "migrate", "macros"] }
 refinery = "0.9.0"
 tough = "0.22.0"
-wasmtime = { version = "36.0.19", default-features = false }
-wasmtime-wasi = "36.0.19"
+wasmtime = { version = "=36.0.19", default-features = false }
+wasmtime-wasi = "=36.0.19"
 wasm-bindgen = "0.2.122"
 openssl = "0.10.78"
 proptest = "1.11.0"
