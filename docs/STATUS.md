@@ -154,9 +154,11 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `crates/api` (Phase 4/5): Axum HTTP routes, MCP tool catalog/proposal routes,
   console routes, in-memory and PostgreSQL stores, migrations, and signer HTTP
   client wiring are implemented, including optional signer mTLS configuration.
-  The lab-only principal header and memory store are usable, but production
-  SSO/API-key/session identity, tenant-scoped PostgreSQL acceptance, and an HTTP
-  NVD seed ingestion endpoint remain.
+  The lab-only principal header and API-key registry (SHA-256 key hashes,
+  principal, and tenant allowlist) are usable. API startup fails closed unless
+  `LAB_AUTH=true` or `API_KEYS_PATH` is configured, and the lab/API-key modes
+  are mutually exclusive. Production SSO/OIDC/session identity, tenant-scoped
+  PostgreSQL acceptance, and an HTTP NVD seed ingestion endpoint remain.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but
