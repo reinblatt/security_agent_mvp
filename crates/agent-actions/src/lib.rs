@@ -26,6 +26,8 @@ pub enum ActionError {
     UnsafeToken(String),
     #[error("service not allowed by policy: {0}")]
     ServiceDenied(String),
+    #[error("denied by policy: {0}")]
+    PolicyDenied(String),
     #[error("package manager not detected")]
     NoPackageManager,
     #[error("command failed: {program}: {message}")]
@@ -41,13 +43,58 @@ impl From<std::io::Error> for ActionError {
 }
 
 /// A token that is safe to pass as a single non-option argument: no shell
-/// metacharacters, no leading `-`, bounded length.
+/// metacharacters, no leading `-`, bounded length. Generic fallback only —
+/// prefer the context-specific validators below.
 pub fn safe_argument(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
         && !s.starts_with('-')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:_@+-/".contains(&b))
+}
+
+/// Package names (apt/dnf): no `/`, no whitespace, bounded length. Allows the
+/// epoch/arch punctuation real package names carry (`+`, `:`, `.`, `_`, `-`).
+pub fn safe_package_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:_+-".contains(&b))
+}
+
+/// systemd unit names: stricter than [`safe_argument`] — no `/` or `@`
+/// surprises beyond the template-instance `@` and `.service` suffixes that are
+/// still bounded by the signed policy allowlist.
+pub fn safe_service_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".@_-:".contains(&b))
+}
+
+/// Snapshot IDs are agent-generated (`<pid-hex>-<nanos-hex>`); restrict to
+/// that shape so a signed `rollback_patch` param can never traverse.
+pub fn safe_snapshot_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// CVE identifiers as validated at acceptance (`CVE-YYYY-N...`).
+pub fn safe_cve_id(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("CVE-") else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, '-');
+    let year = parts.next().unwrap_or("");
+    let number = parts.next().unwrap_or("");
+    year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub mod upatch;
