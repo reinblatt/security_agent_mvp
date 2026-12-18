@@ -51,10 +51,10 @@ pub struct OidcConfig {
 #[derive(Clone, Debug, Deserialize)]
 struct OidcClaims {
     preferred_username: String,
-    sub: String,
     tenant: String,
     kind: Option<String>,
-    exp: u64,
+    #[serde(rename = "exp")]
+    _exp: u64,
 }
 
 impl ApiKeyRegistry {

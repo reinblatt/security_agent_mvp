@@ -86,6 +86,7 @@ dependencies = [
  "crypto",
  "hex",
  "jsonwebtoken",
+ "pem 3.0.6",
  "proto",
  "rand 0.8.8",
  "reqwest",
