@@ -374,10 +374,7 @@ fn enroll(args: &[String]) -> ExitCode {
     if let Some(f) = token_file {
         let _ = std::fs::remove_file(&f);
     }
-    println!(
-        "enrolled: {} (cert serial {})",
-        resp.agent_id, resp.cert_serial
-    );
+    println!("enrolled: {}", resp.agent_id);
     println!("wrote {tls_key_out} and {tls_cert_out}");
     ExitCode::SUCCESS
 }
