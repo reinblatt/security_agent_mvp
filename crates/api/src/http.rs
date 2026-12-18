@@ -698,6 +698,7 @@ mod tests {
                         id: "ai-api".into(),
                     },
                     tenants: vec!["tenant-a".into()],
+                    permissions: Vec::new(),
                 }],
             }),
         };

@@ -107,11 +107,11 @@ async fn main() -> ExitCode {
     if let Some(keys) = &api_keys {
         for key in &keys.keys {
             for permission in &key.permissions {
-                if let Err(e) = service.grant(key.principal.clone(), permission.clone()).await {
-                    eprintln!(
-                        "grant api key principal {}: {e}",
-                        key.principal.id
-                    );
+                if let Err(e) = service
+                    .grant(key.principal.clone(), permission.clone())
+                    .await
+                {
+                    eprintln!("grant api key principal {}: {e}", key.principal.id);
                     return ExitCode::FAILURE;
                 }
             }
