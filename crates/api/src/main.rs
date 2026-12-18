@@ -1,4 +1,5 @@
 use api::{ApiService, ApiState, ApiStore, MemoryStore, Permission, PgStore};
+use api::ApiKeyRegistry;
 use axum::Router;
 use proto::{Action, Principal, PrincipalKind};
 use reqwest::Client;
@@ -20,6 +21,24 @@ async fn main() -> ExitCode {
     let signer_url = arg("SIGNER_URL").unwrap_or_else(|| "http://127.0.0.1:8081".into());
     let console_base_url = arg("CONSOLE_BASE_URL").unwrap_or_else(|| format!("http://{}", bind));
     let lab_auth = arg("LAB_AUTH").as_deref() == Some("true");
+    let api_keys = match arg("API_KEYS_PATH") {
+        Some(path) => match read_json::<ApiKeyRegistry>(&path) {
+            Ok(keys) => Some(keys),
+            Err(e) => {
+                eprintln!("load api keys: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    if lab_auth && api_keys.is_some() {
+        eprintln!("LAB_AUTH and API_KEYS_PATH are mutually exclusive");
+        return ExitCode::FAILURE;
+    }
+    if !lab_auth && api_keys.is_none() {
+        eprintln!("authentication required: set LAB_AUTH=true or API_KEYS_PATH");
+        return ExitCode::FAILURE;
+    }
     let policy_version = arg("POLICY_VERSION")
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
@@ -159,6 +178,7 @@ async fn main() -> ExitCode {
         signer: Arc::new(signer_client),
         signer_url,
         lab_auth,
+        api_keys,
     };
     let app: Router = api::http::router(state);
 

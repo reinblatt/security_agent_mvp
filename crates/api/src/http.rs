@@ -19,8 +19,24 @@ use axum::{Json, Router};
 use proto::{ActionParams, Approval, Envelope, JobBody, Principal};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use std::sync::Arc;
 use thiserror::Error;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiKey {
+    pub key_sha256: String,
+    pub principal: Principal,
+    pub tenants: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiKeyRegistry {
+    pub keys: Vec<ApiKey>,
+}
 
 #[derive(Clone)]
 pub struct ApiState {
@@ -32,6 +48,7 @@ pub struct ApiState {
     pub signer_url: String,
     /// Enable the lab-only principal header. Never enable in production.
     pub lab_auth: bool,
+    pub api_keys: Option<ApiKeyRegistry>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,10 +276,7 @@ async fn vuln_assess(
     })))
 }
 
-fn tenant(headers: &HeaderMap, state: &ApiState) -> Result<String, HttpError> {
-    if !state.lab_auth {
-        return Err(HttpError::Unauthorized);
-    }
+fn header_tenant(headers: &HeaderMap) -> Result<String, HttpError> {
     headers
         .get("x-safe-tenant")
         .ok_or(HttpError::Unauthorized)?
@@ -271,17 +285,52 @@ fn tenant(headers: &HeaderMap, state: &ApiState) -> Result<String, HttpError> {
         .map_err(|_| HttpError::Unauthorized)
 }
 
-fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
-    if !state.lab_auth {
-        return Err(HttpError::Unauthorized);
+fn authenticated_context(
+    headers: &HeaderMap,
+    state: &ApiState,
+) -> Result<(Principal, String), HttpError> {
+    if state.lab_auth {
+        let tenant = header_tenant(headers)?;
+        let raw = headers
+            .get("x-safe-principal")
+            .ok_or(HttpError::Unauthorized)?
+            .to_str()
+            .map_err(|_| HttpError::Unauthorized)?;
+        let principal = serde_json::from_str(raw).map_err(|_| HttpError::Unauthorized)?;
+        return Ok((principal, tenant));
     }
-    let _ = tenant(headers, state)?;
-    let raw = headers
-        .get("x-safe-principal")
+
+    let registry = state.api_keys.as_ref().ok_or(HttpError::Unauthorized)?;
+    let auth = headers
+        .get(header::AUTHORIZATION)
         .ok_or(HttpError::Unauthorized)?
         .to_str()
         .map_err(|_| HttpError::Unauthorized)?;
-    serde_json::from_str(raw).map_err(|_| HttpError::Unauthorized)
+    let api_key = auth
+        .strip_prefix("Bearer ")
+        .ok_or(HttpError::Unauthorized)?;
+    let digest = Sha256::digest(api_key.as_bytes());
+    let digest_hex = hex::encode(digest);
+    let tenant = header_tenant(headers)?;
+    for entry in &registry.keys {
+        let key_match = entry
+            .key_sha256
+            .as_bytes()
+            .ct_eq(digest_hex.as_bytes())
+            .into();
+        if key_match && entry.tenants.iter().any(|t| t == &tenant) {
+            return Ok((entry.principal.clone(), tenant));
+        }
+    }
+    Err(HttpError::Unauthorized)
+}
+
+fn principal(headers: &HeaderMap, state: &ApiState) -> Result<Principal, HttpError> {
+    Ok(authenticated_context(headers, state)?.0)
+}
+
+fn tenant(headers: &HeaderMap, state: &ApiState) -> Result<String, HttpError> {
+    Ok(authenticated_context(headers, state)?.1)
 }
 
 fn now() -> i64 {
@@ -533,6 +582,7 @@ mod tests {
             signer: Arc::new(Client::new()),
             signer_url: signer_url.into(),
             lab_auth: true,
+            api_keys: None,
         }
     }
 
@@ -777,6 +827,7 @@ mod tests {
             signer: Arc::new(Client::new()),
             signer_url: "http://127.0.0.1:1".into(),
             lab_auth: true,
+            api_keys: None,
         });
         let (status, resp) = post(&app, "/vuln/assess", Some(&ai_header()), body).await;
         assert_eq!(status, StatusCode::OK, "body={resp}");
