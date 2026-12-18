@@ -19,7 +19,7 @@ fn skip_without_openssl() -> bool {
 
 fn run(cmd: &str, args: &[&str]) {
     let status = Command::new(cmd).args(args).status().unwrap();
-    assert!(status.success(), "{cmd} {args:?}");
+    assert!(status.success(), "external command failed");
 }
 
 fn openssl(args: &[&str]) {
