@@ -175,6 +175,9 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - `lab/vm/Vagrantfile` defines Ubuntu 24.04, Debian 12, and Rocky 9 VM acceptance
   hosts, with VirtualBox and Hyper-V providers. `lab/scripts/run-vm-acceptance.ps1`
   validates the topology and supports Ubuntu boot plus snapshot-smoke acceptance.
+- Debian 12 and Rocky 9 VM boxes boot and provision on VirtualBox. Debian 12
+  snapshot restore removed a post-baseline marker; Rocky 9 snapshot restore did
+  the same, and SELinux reports enforcing in targeted mode.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
   inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
   remain VM-gated.
@@ -185,7 +188,7 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   unable to complete a banner exchange; a subsequent forced halt/cold start
   restores SSH. An isolated Hyper-V provider probe was blocked because Vagrant
   is not running with administrative privileges. Debian 12 and Rocky 9 VM
-  acceptance, package rollback, reboot, and SELinux checks remain to be run.
+  package rollback and reboot acceptance remain to be run.
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;
