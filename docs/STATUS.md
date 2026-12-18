@@ -182,6 +182,10 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
 - Debian 12 and Rocky 9 VM boxes boot and provision on VirtualBox. Debian 12
   snapshot restore removed a post-baseline marker; Rocky 9 snapshot restore did
   the same, and SELinux reports enforcing in targeted mode.
+- PostgreSQL API persistence was exercised directly with PostgreSQL 17:
+  migrations created the expected tables, a job survived API restart, and the
+  record remained readable. The lab Compose database URL now uses the configured
+  `postgres` account instead of a nonexistent `api` account.
 - Container phase 3 smoke checks passed for Debian apt and Rocky dnf package
   inventory/update planning. Snapshot, reboot, rollback, and SELinux acceptance
   remain VM-gated.
