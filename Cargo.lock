@@ -20,6 +20,7 @@ dependencies = [
  "hex",
  "pki",
  "proto",
+ "rand 0.8.8",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
