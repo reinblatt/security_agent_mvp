@@ -37,12 +37,53 @@ async fn main() -> ExitCode {
         },
         None => None,
     };
+    let oidc = match (
+        arg("OIDC_ISSUER"),
+        arg("OIDC_AUDIENCE"),
+        arg("OIDC_JWKS_URL"),
+    ) {
+        (None, None, None) => None,
+        (Some(issuer), Some(audience), Some(jwks_url)) => {
+            let response = reqwest::Client::new()
+                .get(jwks_url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status());
+            match response {
+                Ok(response) => match response.json::<jsonwebtoken::jwk::JwkSet>().await {
+                    Ok(jwks) => Some(OidcConfig {
+                    issuer,
+                    audience,
+                    jwks,
+                    }),
+                    Err(e) => {
+                        eprintln!("load oidc jwks: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("load oidc jwks: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        _ => {
+            eprintln!(
+                "OIDC_ISSUER, OIDC_AUDIENCE, and OIDC_JWKS_URL must be set together"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     if lab_auth && api_keys.is_some() {
         eprintln!("LAB_AUTH and API_KEYS_PATH are mutually exclusive");
         return ExitCode::FAILURE;
     }
-    if !lab_auth && api_keys.is_none() {
-        eprintln!("authentication required: set LAB_AUTH=true or API_KEYS_PATH");
+    if lab_auth && oidc.is_some() || api_keys.is_some() && oidc.is_some() {
+        eprintln!("OIDC cannot be combined with LAB_AUTH or API_KEYS_PATH");
+        return ExitCode::FAILURE;
+    }
+    if !lab_auth && api_keys.is_none() && oidc.is_none() {
+        eprintln!("authentication required: set LAB_AUTH=true, API_KEYS_PATH, or OIDC variables");
         return ExitCode::FAILURE;
     }
     let policy_version = arg("POLICY_VERSION")
@@ -199,6 +240,7 @@ async fn main() -> ExitCode {
         signer_url,
         lab_auth,
         api_keys,
+        oidc,
     };
     let app: Router = api::http::router(state);
 
