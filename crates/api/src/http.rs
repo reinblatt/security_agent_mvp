@@ -10,7 +10,7 @@
 //! release deployments must set it to false and terminate authenticated
 //! sessions/API keys in front of this router.
 
-use crate::{ApiError, ApiService, JobRecord, ProposeRequest, ProposeResponse};
+use crate::{ApiError, ApiService, JobRecord, Permission, ProposeRequest, ProposeResponse};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
@@ -30,12 +30,42 @@ pub struct ApiKey {
     pub key_sha256: String,
     pub principal: Principal,
     pub tenants: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiKeyRegistry {
     pub keys: Vec<ApiKey>,
+}
+
+impl ApiKeyRegistry {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut hashes = std::collections::BTreeSet::new();
+        for key in &self.keys {
+            if key.key_sha256.len() != 64
+                || !key
+                    .key_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err("API key sha256 must be 64 lowercase hexadecimal characters".into());
+            }
+            if !hashes.insert(key.key_sha256.as_str()) {
+                return Err("API key registry contains duplicate key hashes".into());
+            }
+            if key.tenants.is_empty() || key.tenants.iter().any(|tenant| tenant.is_empty()) {
+                return Err("API key tenants must be non-empty".into());
+            }
+            if key.permissions.iter().any(Permission::is_approval)
+                && key.principal.kind != proto::PrincipalKind::Human
+            {
+                return Err("non-human API key principals cannot hold approval permissions".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]

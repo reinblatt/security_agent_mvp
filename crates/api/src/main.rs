@@ -23,7 +23,13 @@ async fn main() -> ExitCode {
     let lab_auth = arg("LAB_AUTH").as_deref() == Some("true");
     let api_keys = match arg("API_KEYS_PATH") {
         Some(path) => match read_json::<ApiKeyRegistry>(&path) {
-            Ok(keys) => Some(keys),
+            Ok(keys) => {
+                if let Err(e) = keys.validate() {
+                    eprintln!("invalid api keys: {e}");
+                    return ExitCode::FAILURE;
+                }
+                Some(keys)
+            }
             Err(e) => {
                 eprintln!("load api keys: {e}");
                 return ExitCode::FAILURE;
@@ -95,6 +101,20 @@ async fn main() -> ExitCode {
                 .grant(alice.clone(), Permission::approve_all_envs(action))
                 .await
                 .unwrap();
+        }
+    }
+
+    if let Some(keys) = &api_keys {
+        for key in &keys.keys {
+            for permission in &key.permissions {
+                if let Err(e) = service.grant(key.principal.clone(), permission.clone()).await {
+                    eprintln!(
+                        "grant api key principal {}: {e}",
+                        key.principal.id
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
         }
     }
 
