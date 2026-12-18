@@ -187,9 +187,7 @@ fn build_signer_client() -> Result<Client, String> {
     let cert = arg("SIGNER_TLS_CERT");
     let key = arg("SIGNER_TLS_KEY");
     match (ca, cert, key) {
-        (None, None, None) => Client::builder()
-            .build()
-            .map_err(|e| e.to_string()),
+        (None, None, None) => Client::builder().build().map_err(|e| e.to_string()),
         (Some(ca), Some(cert), Some(key)) => {
             let ca_pem = std::fs::read(ca).map_err(|e| e.to_string())?;
             let cert_pem = std::fs::read(cert).map_err(|e| e.to_string())?;

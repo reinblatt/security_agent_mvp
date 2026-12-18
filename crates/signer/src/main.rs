@@ -113,10 +113,12 @@ async fn mtls_server_config(
         roots.add(cert).map_err(|e| e.to_string())?;
     }
     let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let verifier =
-        rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(provider.clone()))
-            .build()
-            .map_err(|e| e.to_string())?;
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(provider.clone()),
+    )
+    .build()
+    .map_err(|e| e.to_string())?;
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
