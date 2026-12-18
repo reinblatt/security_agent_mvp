@@ -84,6 +84,8 @@ services:
        "--trust-domain", "safe-endpoint.local",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
        "--bootstrap-token", "/lab/ingest/enroll-token.json",
+       "--bootstrap-token", "/lab/ingest/vm-token-1.json",
+       "--bootstrap-token", "/lab/ingest/vm-token-2.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
        "--dispatch-token-file", "/lab/ingest/dispatch-token"]
     volumes:
@@ -91,9 +93,11 @@ services:
     # mgmt so the api can proxy the token-guarded /inventory snapshot feed;
     # agents for the mTLS/enroll listeners.
     networks: [agents, mgmt]
+    # Bound on all interfaces so VirtualBox NAT guests (10.0.2.2) can reach
+    # the lab for VM acceptance runs. Lab-only; do not expose beyond the host.
     ports:
-      - "127.0.0.1:9443:9443"
-      - "127.0.0.1:9444:9444"
+      - "0.0.0.0:9443:9443"
+      - "0.0.0.0:9444:9444"
 
   mirror:
     image: nginx:alpine
