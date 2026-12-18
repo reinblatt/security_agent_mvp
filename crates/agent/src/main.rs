@@ -375,7 +375,7 @@ fn enroll(args: &[String]) -> ExitCode {
         let _ = std::fs::remove_file(&f);
     }
     println!("enrolled: {}", resp.agent_id);
-    println!("wrote {tls_key_out} and {tls_cert_out}");
+    println!("wrote enrollment key and certificate files");
     ExitCode::SUCCESS
 }
 
