@@ -183,8 +183,9 @@ implementable in this environment (no Docker/VMs, no TUF/WASM setup):
   removes a marker written after baseline. Reboot acceptance is currently blocked:
   both `vagrant reload` and an in-guest reboot leave port 2222 reachable but SSH
   unable to complete a banner exchange; a subsequent forced halt/cold start
-  restores SSH. Debian 12 and Rocky 9 VM acceptance, package rollback, reboot,
-  and SELinux checks remain to be run.
+  restores SSH. An isolated Hyper-V provider probe was blocked because Vagrant
+  is not running with administrative privileges. Debian 12 and Rocky 9 VM
+  acceptance, package rollback, reboot, and SELinux checks remain to be run.
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;
