@@ -255,7 +255,9 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   retains the previous key set (unit-tested), and lock-update failures are
   reported rather than treated as successful refreshes. API startup fails closed
   unless exactly one identity mode is configured. Tenant-scoped PostgreSQL
-  acceptance remains.
+  acceptance passed in the live compose lab: a persisted tenant-a job returned
+  200 for tenant-a, 404 to another tenant, and 400 for an authenticated/request
+  tenant mismatch.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
   and approver-set handling are implemented in the domain/crypto paths, but

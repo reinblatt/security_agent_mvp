@@ -68,6 +68,9 @@ test counts.
     (`GET /inventory` snapshot feed). SPA deferred — `/api/*` is the shared backend
   - [x] RBAC and job state machine
   - [x] PostgreSQL migrations and restart persistence smoke
+  - [x] Tenant-scoped PostgreSQL live acceptance: a job persisted in PostgreSQL
+    is readable only through its matching tenant (`tenant-a` 200,
+    other-tenant 404); authenticated/request tenant mismatch is rejected (400)
   - [x] API-key and lab identity modes
   - [x] Generic OIDC/JWT validation and live RS256/JWKS smoke
   - [ ] SSO/OIDC production integration and tenant membership authority
