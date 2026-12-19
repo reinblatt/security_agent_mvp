@@ -36,7 +36,7 @@ TMP=$(mktemp -d)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
   -keyout "$TMP/bad.key" -out "$TMP/bad.pem" -days 1 -nodes -subj "/CN=bad" >/dev/null 2>&1
 set +e
-openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$TMP/bad.pem" -verify_return_error < /dev/null >"$TMP/bad.out" 2>&1
+curl --cacert "$TMP/bad.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/" >/dev/null 2>&1
 BAD_RC=$?
 set -e
 if [ $BAD_RC -eq 0 ]; then
@@ -46,7 +46,7 @@ else
 fi
 
 echo "[e2e] TLS: enroll endpoint serves TLS with our CA"
-if openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -verify_return_error < /dev/null >/dev/null 2>&1; then
+if curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/"; then
   pass "enroll endpoint TLS verified by private CA"
 else
   fail "enroll endpoint not verified by private CA"
