@@ -55,27 +55,14 @@ jobs:
   # Build and test the lab environment once
   lab-up:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Docker compose (lab-up)
+      - name: Build and run bounded lab acceptance
         run: |
-          docker-compose --version || echo "Docker not installed"
           docker compose version
-
-  # Acceptance tests against the lab
-  test-runner:
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Run test-runner acceptance suite
-        env:
-          LAB_UP: 1
-        run: |
-          export LAB_UP=1
-          cargo test --package test-runner --lib --acceptance --all-features
+          docker compose -f lab/compose.lab.yml build init
+          docker compose -f lab/compose.lab.yml up -d db init ingest signer api agent-enroll mirror
+          docker compose -f lab/compose.lab.yml run --rm test-runner

@@ -129,7 +129,12 @@ test counts.
     - [x] Lab read-only MCP proposal signs and dispatches through API → signer →
       ingest to an enrolled agent (decoded envelope payload verified over mTLS)
     - [x] Lab mutating MCP proposal, human approval, signer, and ingest dispatch
-    - [ ] Result/audit persistence drill
+      - [x] Agent result and verified hybrid-signed audit-chain upload observed via
+        token-guarded ingest lab read endpoints
+      - [ ] Durable ingest result/audit/Postgres persistence drill
+      - [x] Lab compromised-control-plane drill: a signer-produced mutating envelope
+        with no approvals was dispatched directly to ingest and agent result was
+        recorded as refused
 - [~] Actions
   - [~] Diagnose planted fault: one failed-unit fault verified on Debian 12;
     remaining `lab/faults/` scenarios not yet authored
@@ -158,7 +163,9 @@ test counts.
 - [x] Debian 12/Rocky 9 reboot acceptance: full power-cycle `vagrant reload`
   on both — agent auto-start, mTLS reconnect, telemetry resumed; apt
   end-to-end downgrade proven (dnf downgrade needs an artifact source)
-- [ ] Docker full-stack resource profile/CI acceptance
+- [~] Docker full-stack resource profile/CI acceptance
+  - [~] Core Docker lab resource profile documented; launcher validates
+    Docker memory and CI runs the bounded compose stack + lab-e2e
 
 ## Recently verified
 

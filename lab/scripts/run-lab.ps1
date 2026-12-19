@@ -3,6 +3,22 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $compose = "$root/lab/compose.lab.yml"
 
+try {
+    $dockerMemBytes = [long](docker info --format "{{.MemTotal}}" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $dockerMemBytes -le 0) {
+        throw "Docker daemon is unavailable"
+    }
+} catch {
+    Write-Error "[lab] Docker daemon is unavailable. Start Docker Desktop and retry."
+    exit 1
+}
+$minimumMemBytes = [long]6 * 1024 * 1024 * 1024
+if ($dockerMemBytes -lt $minimumMemBytes) {
+    $allocatedGiB = [math]::Round($dockerMemBytes / 1GB, 1)
+    Write-Error "[lab] Docker has only $allocatedGiB GiB available; at least 6 GiB is required (8 GiB recommended). Increase Docker Desktop memory and retry."
+    exit 1
+}
+
 Write-Host "[lab] building minimal docker lab image from $root"
 docker compose -f $compose build init
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

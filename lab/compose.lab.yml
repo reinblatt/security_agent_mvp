@@ -180,6 +180,9 @@ services:
           --tls-key-out /var/lib/safe-endpoint/client.key \
           --tls-cert-out /var/lib/safe-endpoint/client.pem \
           --pin-file /lab/pki/server-pin.hex
+        rm -f /var/lib/safe-endpoint/audit.log \
+          /var/lib/safe-endpoint/audit-upload.seq \
+          /var/lib/safe-endpoint/seen.json
         exec /usr/local/bin/agent run \
           --key /var/lib/safe-endpoint/identity.json \
           --trust /lab/trust/root.json \

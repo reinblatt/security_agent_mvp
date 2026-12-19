@@ -185,5 +185,40 @@ done
 printf '%s' "$AUDIT" | jq -e 'length > 0' >/dev/null \
   || fail "no verified audit entries stored for $ENROLL_AGENT_ID"
 
+echo "[e2e] compromised control plane cannot force an unapproved mutation"
+COMP_PROPOSE=$(curl -fsS \
+  -H "x-safe-tenant: tenant-a" \
+  -H 'x-safe-principal: {"kind":"ai_agent","id":"ai-lab"}' \
+  -H "content-type: application/json" \
+  -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{\"name\":\"nginx\"},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
+  "$API_URL/mcp/tools/restart_service")
+COMP_JOB_ID=$(printf '%s' "$COMP_PROPOSE" | jq -r '.job_id')
+curl -fsS "$API_URL/jobs/${COMP_JOB_ID}/challenge?tenant_id=tenant-a&env=prod" > "$TMP/comp-challenge.json"
+jq '{body:.job_body, approvals:[]}' "$TMP/comp-challenge.json" > "$TMP/comp-sign-request.json"
+curl -fsS -H "content-type: application/json" --data-binary @"$TMP/comp-sign-request.json" \
+  "http://signer:8081/sign" > "$TMP/comp-envelope.json"
+jq -n --arg agent "$ENROLL_AGENT_ID" --slurpfile envelope "$TMP/comp-envelope.json" \
+  '{agent_id:$agent,envelope:$envelope[0]}' > "$TMP/comp-dispatch.json"
+curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  -H "content-type: application/json" \
+  --data-binary @"$TMP/comp-dispatch.json" \
+  "https://${INGEST_HOST}:${ENROLL_PORT}/dispatch" >/dev/null
+
+for i in $(seq 1 30); do
+  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  if printf '%s' "$RESULTS" | jq -e --arg id "$COMP_JOB_ID" \
+    'any(.[]; .job_id == $id and .decision == "refused")' >/dev/null 2>&1; then
+    pass "compromised control plane unapproved mutation was refused ($COMP_JOB_ID)"
+    break
+  fi
+  sleep 1
+done
+printf '%s' "$RESULTS" | jq -e --arg id "$COMP_JOB_ID" \
+  'any(.[]; .job_id == $id and .decision == "refused")' >/dev/null \
+  || fail "unapproved mutation was not refused ($COMP_JOB_ID)"
+
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="
