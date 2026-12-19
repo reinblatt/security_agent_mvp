@@ -234,17 +234,15 @@ impl ApiService {
     }
 
     /// Prepare the signed payload for an automatically-approved read-only job.
-    pub async fn prepare_read_only(
-        &self,
-        job_id: &str,
-        now: i64,
-    ) -> Result<JobBody, ApiError> {
+    pub async fn prepare_read_only(&self, job_id: &str, now: i64) -> Result<JobBody, ApiError> {
         if let Some(body) = self.store.get_pending(job_id).await? {
             return Ok(body);
         }
         let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
         if rec.action.is_mutating() || rec.state != JobState::Approved {
-            return Err(ApiError::BadRequest("job is not read-only and approved".into()));
+            return Err(ApiError::BadRequest(
+                "job is not read-only and approved".into(),
+            ));
         }
         let body = JobBody {
             job_id: rec.id.clone(),

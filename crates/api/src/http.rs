@@ -750,9 +750,13 @@ async fn approve_job(
         .service
         .mark_approved_with_approvals(&id, envelope, approvals, now())
         .await?;
-    dispatch_via_ingest(&state, &rec.agent_id, rec.envelope.clone().ok_or(HttpError::Upstream(
-        "approved job missing envelope".into(),
-    ))?)
+    dispatch_via_ingest(
+        &state,
+        &rec.agent_id,
+        rec.envelope
+            .clone()
+            .ok_or(HttpError::Upstream("approved job missing envelope".into()))?,
+    )
     .await?;
     let dispatched = state.service.mark_dispatched(&id, now()).await?;
     Ok(Json(dispatched))
@@ -815,10 +819,7 @@ async fn dispatch_via_ingest(
         .map_err(|e| HttpError::Upstream(e.to_string()))?;
     if !response.status().is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(HttpError::Upstream(format!(
-            "dispatch failed: {}",
-            text
-        )));
+        return Err(HttpError::Upstream(format!("dispatch failed: {}", text)));
     }
     Ok(())
 }

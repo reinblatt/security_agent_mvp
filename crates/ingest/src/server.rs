@@ -189,8 +189,7 @@ where
                 let svc = svc.lock().await;
                 (
                     "200 OK",
-                    serde_json::to_string(&svc.results())
-                        .unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&svc.results()).unwrap_or_else(|_| "[]".into()),
                 )
             }
         }
