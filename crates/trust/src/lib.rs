@@ -286,6 +286,7 @@ impl RootMetadata {
 // Trust store: current root + update rules
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct Trust {
     root: RootMetadata,
 }

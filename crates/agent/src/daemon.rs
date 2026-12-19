@@ -52,6 +52,12 @@ pub struct DaemonConfig {
     /// `POST /agent/inventory` (§12). `None` disables scheduled reporting —
     /// inventory is still collected on demand by dispatched jobs.
     pub inventory_interval: Option<Duration>,
+    /// Signed targets-metadata URL polled for module rollouts (§11 Phase 7).
+    /// `None` disables the update loop entirely.
+    pub targets_url: Option<String>,
+    /// Interval between module rollout checks. Required when `targets_url`
+    /// is set; ignored otherwise.
+    pub update_interval: Option<Duration>,
 }
 
 /// Material shared between the acceptance processor and the executor.
@@ -287,6 +293,10 @@ pub struct Daemon {
     audit_cursor_path: PathBuf,
     /// Unix time of the last successful inventory push (0 = never).
     last_inventory_report: i64,
+    /// Module rollout checker (§11 Phase 7); `None` when `targets_url` unset.
+    updater: Option<crate::updater::ModuleUpdater>,
+    /// Unix time of the last module-rollout check (0 = never).
+    last_update_check: i64,
 }
 
 impl Daemon {
@@ -300,6 +310,14 @@ impl Daemon {
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
+        let updater = cfg.targets_url.as_ref().map(|url| {
+            crate::updater::ModuleUpdater::new(
+                material.trust.clone(),
+                material.processor.config().agent_id.clone(),
+                &cfg.state_dir,
+                url,
+            )
+        });
         Ok(Self {
             material,
             client,
@@ -309,6 +327,8 @@ impl Daemon {
             audit_cursor,
             audit_cursor_path,
             last_inventory_report: 0,
+            updater,
+            last_update_check: 0,
         })
     }
 
@@ -394,7 +414,47 @@ impl Daemon {
         }
         self.upload_audit().await?;
         self.maybe_report_inventory().await;
+        self.maybe_update_modules().await;
         Ok(handled)
+    }
+
+    /// §11 Phase 7: on `update_interval`, fetch the signed targets metadata,
+    /// evaluate module releases through the ring logic, adopt/rollback via
+    /// the wasmtime health check, and report outcomes to ingest for the
+    /// canary error-rate halt decision. Failures are logged and retried next
+    /// interval — a bad mirror or metadata must never crash the job loop.
+    async fn maybe_update_modules(&mut self) {
+        let (Some(updater), Some(interval)) = (&self.updater, self.cfg.update_interval) else {
+            return;
+        };
+        let now = now();
+        if now.saturating_sub(self.last_update_check) < interval.as_secs().max(1) as i64 {
+            return;
+        }
+        self.last_update_check = now;
+        // `tls` is None: the lab mirror is plaintext http and artifact
+        // integrity is enforced by the signed sha256/length pins. An
+        // https repository_base fails closed (TlsRequired) until a dedicated
+        // mirror TLS profile exists — the ingest SPKI pins must not be
+        // reused for a different host.
+        let statuses = match updater.check_once(None).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[agent] module update check: {e}");
+                return;
+            }
+        };
+        let report = crate::updater::report_for(statuses);
+        if report.modules.is_empty() {
+            return;
+        }
+        if let Err(e) = self
+            .client
+            .post_json::<_, serde_json::Value>("/agent/module-report", &report)
+            .await
+        {
+            eprintln!("[agent] module report failed: {e}");
+        }
     }
 
     /// §12 scheduled telemetry: on `inventory_interval`, collect the host
