@@ -336,6 +336,8 @@ pub fn publish_target(
     revoke: bool,
     repository_base: Option<&str>,
     expires_at: Option<i64>,
+    canary_permille: Option<u16>,
+    staged_permille: Option<u16>,
     out_dir: &Path,
 ) -> Result<PublishOutcome, KeyctlError> {
     let mut meta = match existing {
@@ -364,6 +366,14 @@ pub fn publish_target(
     }
     if meta.expires_at == 0 {
         meta.expires_at = now_unix() + 90 * 24 * 60 * 60;
+    }
+    // Optional rollout-plan overrides (per-mille ring boundaries). Applied
+    // before validation so an inconsistent plan fails closed here.
+    if let Some(c) = canary_permille {
+        meta.plan.canary_permille = c;
+    }
+    if let Some(s) = staged_permille {
+        meta.plan.staged_permille = s;
     }
 
     let release = if revoke {
@@ -736,6 +746,8 @@ mod tests {
             false,
             Some("https://mirror.example"),
             None,
+            None,
+            None,
             &mirror,
         )
         .unwrap();
@@ -782,6 +794,8 @@ mod tests {
             false,
             None,
             None,
+            None,
+            None,
             &mirror,
         )
         .unwrap();
@@ -807,6 +821,8 @@ mod tests {
             "1.2.0",
             trust::Ring::Stable,
             true,
+            None,
+            None,
             None,
             None,
             &mirror,

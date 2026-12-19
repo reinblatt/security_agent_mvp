@@ -13,7 +13,8 @@
 //!                --policy <policy.signed.json> --approvers <approvers.signed.json> \
 //!                --state-dir <dir> --ingest-addr <host:port> --server-name <dns> \
 //!                --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> \
-//!                [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]
+//!                [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>] \
+//!                [--targets-url <url>] [--update-secs <n>]
 //!   agent enroll --key <identity.json> --ingest-addr <host:port> --server-name <dns> \
 //!                --ca <ca.pem> --tenant-id <id> --token <tok> | --token-file <file> \
 //!                --tls-key-out <key.pem> --tls-cert-out <cert.pem> \
@@ -49,7 +50,7 @@ fn usage() -> ExitCode {
     eprintln!("usage:");
     eprintln!("  agent id     --key <identity.json>");
     eprintln!("  agent verify --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --env <env> --envelope <envelope.json> [--seen <file>] [--audit <file>] [--now <unix>]");
-    eprintln!("  agent run    --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --state-dir <dir> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>]");
+    eprintln!("  agent run    --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --state-dir <dir> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>] [--targets-url <url>] [--update-secs <n>]");
     eprintln!("  agent enroll --key <identity.json> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tenant-id <id> --token <tok> | --token-file <file> --tls-key-out <key.pem> --tls-cert-out <cert.pem> [--pin <hex>]... [--pin-file <file>] [--hostname <h>] [--os <os>] [--machine-id-hash <hex>]");
     eprintln!("  agent renew  --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--tls-cert-out <cert.pem>] [--agent-id <id>] [--pin <hex>]... [--pin-file <file>]");
     ExitCode::from(2)
@@ -178,6 +179,25 @@ fn run_daemon(args: &[String]) -> ExitCode {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|s| *s > 0)
             .map(std::time::Duration::from_secs),
+        targets_url: arg_value(args, "--targets-url"),
+        update_interval: match (
+            arg_value(args, "--targets-url"),
+            arg_value(args, "--update-secs"),
+        ) {
+            (Some(_), Some(s)) => match s.parse::<u64>() {
+                Ok(n) if n > 0 => Some(std::time::Duration::from_secs(n)),
+                _ => {
+                    eprintln!("--update-secs must be a positive integer");
+                    return ExitCode::from(2);
+                }
+            },
+            (Some(_), None) => Some(std::time::Duration::from_secs(300)),
+            (None, Some(_)) => {
+                eprintln!("--update-secs requires --targets-url");
+                return ExitCode::from(2);
+            }
+            (None, None) => None,
+        },
     };
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
