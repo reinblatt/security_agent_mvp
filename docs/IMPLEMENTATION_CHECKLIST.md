@@ -78,7 +78,11 @@ test counts.
     - [x] Refresh update failure is explicit when the shared JWKS lock is
       poisoned (unit-tested by `jwks::tests::successful_refresh_reports_poisoned_lock`)
     - [ ] Refresh/rekey live acceptance
-  - [ ] Internal signer API mTLS end-to-end compose acceptance
+  - [x] Internal signer API mTLS end-to-end compose acceptance: lab-init
+    issues a signer server cert + API client cert from the lab CA; signer
+    runs TLS 1.3 with required client auth; API uses `SIGNER_TLS_*`; lab-e2e
+    proves plaintext refused, no-client-cert refused, wrong-CA refused, and
+    real proposal→sign→dispatch flows work over mTLS
 - [~] Phase 5 — WebAuthn approvals
   - [x] Domain/assertion verification paths and compromise drill units
   - [~] Real authenticator/console end-to-end acceptance

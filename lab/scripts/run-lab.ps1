@@ -27,7 +27,7 @@ if ($BuildOnly) {
 }
 
 Write-Host "[lab] starting bounded core lab (db, init, ingest, signer, api, enroll agent)"
-docker compose -f $compose up -d db init ingest signer api agent-enroll mirror
+docker compose -f $compose up -d db init ingest signer api api-oidc jwks agent-enroll mirror
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[lab] running end-to-end test runner"

@@ -9,6 +9,7 @@ services:
     command: ["/usr/local/bin/lab-init.sh", "/lab"]
     volumes:
       - labstate:/lab
+      - oidcstate:/oidc
 
   db:
     image: postgres:17-alpine
@@ -70,6 +71,25 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
 
+  # Second API instance in OIDC mode (no LAB_AUTH/API_KEYS): exercises the
+  # Bearer-JWT + periodic JWKS refresh path against the jwks endpoint.
+  # MemoryStore — the e2e runner only probes authenticated reads.
+  api-oidc:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      jwks:
+        condition: service_started
+    command: ["/usr/local/bin/api"]
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      OIDC_ISSUER: "lab-oidc"
+      OIDC_AUDIENCE: "lab-api"
+      OIDC_JWKS_URL: "http://jwks/jwks.json"
+      OIDC_JWKS_REFRESH_SECS: "2"
+    networks: [mgmt]
+
   ingest:
     image: safe-endpoint-lab:local
     depends_on:
@@ -109,6 +129,14 @@ services:
     networks: [agents]
     volumes:
       - ./mirror:/usr/share/nginx/html:ro
+
+  # Serves the OIDC JWKS document to api-oidc. The volume holds only the
+  # public JWK set; RSA signing keys stay in labstate (never web-served).
+  jwks:
+    image: nginx:alpine
+    volumes:
+      - oidcstate:/usr/share/nginx/html:ro
+    networks: [mgmt]
 
   agent-ubuntu-staging:
     image: safe-endpoint-agent-ubuntu:local
@@ -299,6 +327,10 @@ services:
         condition: service_healthy
       agent-enroll:
         condition: service_started
+      api-oidc:
+        condition: service_started
+      jwks:
+        condition: service_started
     command: ["/usr/local/bin/lab-e2e.sh"]
     environment:
       INGEST_HOST: ingest
@@ -308,12 +340,14 @@ services:
     volumes:
       - labstate:/lab
       - enrollstate:/enrollstate:ro
+      - oidcstate:/oidcstate
     networks: [agents, mgmt]
 
 volumes:
   labstate:
   agentstate:
   enrollstate:
+  oidcstate:
 
 networks:
   mgmt:

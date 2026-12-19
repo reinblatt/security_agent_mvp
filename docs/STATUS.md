@@ -302,10 +302,12 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   job), while a mismatched tenant claim was rejected with 401. The startup JWKS
   cache now refreshes periodically (`OIDC_JWKS_REFRESH_SECS`, default 300s);
   live rekey/failure-retention acceptance remains.
-- The API↔signer mTLS path was exercised with a lab CA: the signer accepted a
-  valid client certificate and rejected requests without a client certificate.
-  The API process started with matching signer CA/client credentials. Plain HTTP
-  remains available when TLS variables are unset.
+- The API↔signer mTLS path is now the permanent lab topology: `lab-init`
+  issues a signer server cert (SAN `signer`) and an API client cert from the
+  lab CA; the signer serves TLS 1.3 with required client auth and the API
+  connects via `SIGNER_TLS_CA/CERT/KEY`. `lab-e2e.sh` asserts plaintext is
+  refused, no-client-cert and wrong-CA handshakes fail, and the full
+  proposal → approval → sign → dispatch flow works over mTLS.
 - MCP job reads and console/challenge/approval routes require a `tenant_id`
   parameter and enforce it against the stored job. This is tenant isolation at
   the HTTP/domain boundary. Lab identity additionally requires `x-safe-tenant`
