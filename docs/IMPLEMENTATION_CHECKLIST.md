@@ -29,10 +29,15 @@ test counts.
 - [x] Phase 1 — proto, signing, trust, agent acceptance core
   - [x] Envelope/JobBody canonical bytes and typed params
   - [x] Agent ordered acceptance, replay, and audit units
-- [~] Phase 2 — PKI, mTLS ingest, enrollment
+- [x] Phase 2 — PKI, mTLS ingest, enrollment
   - [x] Transport and identity unit/integration tests
   - [x] Bounded Docker lab transport/identity smoke
-  - [ ] Full CSR issuance/renewal acceptance
+  - [x] Full CSR issuance/renewal acceptance: real `CaIssuer` (rcgen) signs
+    agent CSRs into SPIFFE-SAN client certs; lab-e2e proves enroll issuance,
+    fail-closed renew probes (no client cert → 401, malformed CSR → 400,
+    unenrolled-agent cert → 401), and daemon auto-renewal at 2/3 lifetime
+    via `--agent-cert-ttl-secs 300` (serial change + renewed cert verified
+    over mTLS)
 - [~] Phase 3 — typed actions
   - [x] Inventory, diagnose, fetch, restart, patch-domain units
   - [x] Debian apt/Rocky dnf container planning smoke
@@ -182,8 +187,9 @@ test counts.
 
 - CI lint/lab-up and CodeQL pass on commit `90d250d`
   (`fix(vm): stabilize Ubuntu reboot SSH`).
-- Recommended next target: full CSR issuance/renewal acceptance (Phase 2).
-  Begin in the bounded lab by exercising real issuance and renewal, preserving
-  SPIFFE/tenant identity binding, and covering fail-closed rejection cases.
+- CSR issuance/renewal acceptance completed: `CaIssuer` (rcgen) signs agent
+  CSRs; lab-e2e proves enroll issuance, fail-closed renew probes, and daemon
+  auto-renewal at 2/3 lifetime via `--agent-cert-ttl-secs 300` (bounded lab
+  passed locally; CI `lab-up` job runs the same stack).
 - Remaining Hyper-V/alternate-provider reboot acceptance requires elevated
   terminal privileges.

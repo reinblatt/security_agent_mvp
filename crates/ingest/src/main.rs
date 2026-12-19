@@ -20,7 +20,7 @@ fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
     ExitCode::from(2)
 }
 
@@ -130,6 +130,16 @@ async fn main() -> ExitCode {
             eprintln!("--ca-cert, --ca-key and --trust-domain must be given together");
             return usage();
         }
+    }
+    // Lab-only: shorten issued agent-cert lifetime so renewal (§8.8) is
+    // exercised in bounded acceptance runs. Requires the tls-ca flags.
+    if let Some(ttl) = arg_value(&args, "--agent-cert-ttl-secs") {
+        let secs = ttl.parse::<i64>().unwrap_or(-1);
+        if let Err(e) = service.set_cert_ttl_secs(secs) {
+            eprintln!("agent cert ttl: {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("agent cert ttl override: {secs}s");
     }
     // Lab-only dispatch shim token. Without it POST /dispatch is disabled.
     let dispatch_token = match (

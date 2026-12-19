@@ -43,6 +43,8 @@ pub enum PkiError {
     Issuance,
     #[error("unparsable certificate")]
     BadCert,
+    #[error("invalid certificate ttl")]
+    InvalidTtl,
 }
 
 pub fn hash_token(token: &str) -> [u8; 32] {

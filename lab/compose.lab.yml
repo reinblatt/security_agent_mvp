@@ -82,6 +82,7 @@ services:
        "--ca-cert", "/lab/pki/ca.pem",
        "--ca-key", "/lab/pki/ca.key",
        "--trust-domain", "safe-endpoint.local",
+       "--agent-cert-ttl-secs", "300",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
        "--bootstrap-token", "/lab/ingest/enroll-token.json",
        "--bootstrap-token", "/lab/ingest/vm-token-1.json",

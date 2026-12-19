@@ -229,9 +229,14 @@ These crates and directories are placeholders or partially implemented; they
 compile but lack the network/HTTP/DB pieces. They correspond to spec phases not
 implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution):
 
-- `crates/pki` (Phase 2): full CA/intermediate/server/agent cert issuance from
-  CSRs (token/SAN rules are implemented; cert issuance still uses external lab
-  tooling).
+- `crates/pki` (Phase 2): `CaIssuer` performs real CSR issuance — rcgen
+  verifies the CSR self-signature, forces `IsCa::NoCa` + clientAuth EKU +
+  digitalSignature KU, stamps the SPIFFE SAN computed server-side (CSR
+  extensions are never copied), backdates `not_before` 5 min, and issues
+  7-day certs (§7.1). `set_cert_ttl_secs` is a lab-only override used by
+  ingest's `--agent-cert-ttl-secs` flag so bounded runs exercise renewal.
+  Enrollment store enforces single-use hashed tokens, no silent
+  re-enrollment, and admin-reset re-enrollment.
 - `crates/api` (Phase 4/5): Axum HTTP routes, MCP tool catalog/proposal routes,
   console routes, in-memory and PostgreSQL stores, migrations, and signer HTTP
   client wiring are implemented, including optional signer mTLS configuration.
@@ -345,6 +350,16 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
 - Mutating-job approvals on VMs use `keyctl forge-approval` (lab-only)
   against the simulated EdDSA approver; envelopes are signed by the lab
   `signer` service and dispatched via the token-guarded `/dispatch` shim.
+- **CSR issuance/renewal acceptance (bounded lab):** `lab-e2e.sh` now proves
+  the full §7.1/§8.8 path — `/enroll` issues a real rcgen-signed client cert,
+  fail-closed renew probes pass (no client cert → 401, malformed CSR → 400
+  with the existing cert unburned, CA-signed cert for an unenrolled agent →
+  401), and the agent-enroll daemon auto-renews at 2/3 lifetime: lab ingest
+  runs `--agent-cert-ttl-secs 300`, the daemon POSTs `/agent/renew` over
+  mTLS, atomically replaces `client.pem`, rebuilds the transport, and the
+  renewed cert (new serial, same SPIFFE SAN) is verified over mTLS. VM
+  agents enrolled via `vm-token-*` get the same 300s certs and renew
+  continuously during acceptance runs.
 - Ubuntu 24.04 VM bootstrap is verified on this workstation with Vagrant 2.4.9
   and VirtualBox 7.2.24: the box cold-boots, provisions, and a snapshot restore
   removes a marker written after baseline. Ubuntu reboot acceptance passed twice
@@ -376,10 +391,10 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   forwarded host port of 2202.
 - The remaining Hyper-V/alternate-provider reboot blocker requires elevated
   terminal privileges in the current session.
-- Recommended next implementation target: **full CSR issuance/renewal
-  acceptance** (Phase 2). Start with real issuance and renewal in the bounded
-  lab, verify SPIFFE/tenant identity binding and fail-closed rejection cases,
-  then update this checklist.
-- Other ready roadmap candidates: internal signer API mTLS compose acceptance;
-  JWKS refresh/rekey live acceptance; bad-build canary halt/rollback lab
-  acceptance.
+- ~~Recommended next implementation target: full CSR issuance/renewal
+  acceptance~~ **Done (Dec 19):** `CaIssuer` issues real certs; lab-e2e
+  covers enroll issuance, fail-closed renew probes, and daemon auto-renewal
+  via `--agent-cert-ttl-secs 300`. Phase 2 is now fully checked.
+- Other ready roadmap candidates: internal signer API mTLS compose
+  acceptance; JWKS refresh/rekey live acceptance; bad-build canary
+  halt/rollback lab acceptance.

@@ -38,6 +38,10 @@ pub struct IssuedCert {
 pub struct CaIssuer {
     issuer: Issuer<'static, KeyPair>,
     chain_pem: String,
+    /// Issued-cert lifetime in seconds. Defaults to the spec §7.1 value;
+    /// labs may shorten it via [`CaIssuer::set_cert_ttl_secs`] so renewal
+    /// paths are exercised in bounded acceptance runs.
+    cert_ttl_secs: i64,
 }
 
 impl CaIssuer {
@@ -59,7 +63,18 @@ impl CaIssuer {
         Ok(Self {
             issuer,
             chain_pem: cert_pem.to_string(),
+            cert_ttl_secs: AGENT_CERT_TTL_SECS,
         })
+    }
+
+    /// Override the issued-cert lifetime. Must be positive; there is no
+    /// upper bound because this is an operator/lab control, not agent input.
+    pub fn set_cert_ttl_secs(&mut self, secs: i64) -> Result<(), PkiError> {
+        if secs <= 0 {
+            return Err(PkiError::InvalidTtl);
+        }
+        self.cert_ttl_secs = secs;
+        Ok(())
     }
 
     /// Generate a fresh CA + key in memory. Intended for tests and lab
@@ -114,7 +129,7 @@ impl CaIssuer {
             OffsetDateTime::from_unix_timestamp(now.saturating_sub(NOT_BEFORE_SKEW_SECS))
                 .map_err(|_| PkiError::BadCsr)?;
         params.not_after =
-            OffsetDateTime::from_unix_timestamp(now.saturating_add(AGENT_CERT_TTL_SECS))
+            OffsetDateTime::from_unix_timestamp(now.saturating_add(self.cert_ttl_secs))
                 .map_err(|_| PkiError::BadCsr)?;
 
         let cert = params

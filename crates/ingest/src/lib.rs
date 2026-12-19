@@ -116,6 +116,17 @@ impl IngestService {
         Ok(())
     }
 
+    /// Override the issued agent-cert lifetime in seconds (§7.1 default is
+    /// seven days). Lab knob so bounded runs exercise cert renewal; fails
+    /// closed when no issuer is configured.
+    pub fn set_cert_ttl_secs(&mut self, secs: i64) -> Result<(), IngestError> {
+        self.issuer
+            .as_mut()
+            .ok_or(IngestError::BadRequest("issuer not configured"))?
+            .set_cert_ttl_secs(secs)?;
+        Ok(())
+    }
+
     /// Enable the lab-only `POST /dispatch` endpoint. Pass `None` to disable.
     pub fn set_dispatch_token(&mut self, token: Option<String>) {
         self.dispatch_token = token;

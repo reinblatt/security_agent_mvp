@@ -98,6 +98,60 @@ openssl x509 -in "$ENROLL_STATE/client.pem" -noout -text 2>/dev/null | grep -q "
   || fail "enrolled cert SAN mismatch"
 HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
 echo "$HTTP" | grep -q '"jobs"' && pass "enrolled agent cert accepted over mTLS" || { echo "$HTTP"; fail "enrolled agent cert rejected by mtls endpoint"; }
+
+echo "[e2e] renew: fail-closed probes on /agent/renew"
+# Renewal probes use a throwaway CSR key — the spec allows key rotation, so
+# the CSR key need not match the cert key.
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout "$TMP/rn.key" -subj "/CN=renew-probe" -out "$TMP/rn.csr" >/dev/null 2>&1
+RENEW_CSR=$(cat "$TMP/rn.csr")
+
+# The enroll listener has no client-cert auth: renew must refuse outright.
+set +e
+RC=$(jq -n --arg csr "$RENEW_CSR" '{csr_pem:$csr}' \
+  | curl -s -o "$TMP/renew-noauth.out" -w "%{http_code}" --cacert "$LAB/pki/ca.pem" \
+      -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/agent/renew" \
+      -H "content-type: application/json" --data-binary @-)
+set -e
+[ "$RC" = "401" ] && pass "renew without client cert refused (HTTP $RC)" \
+  || fail "renew without client cert got HTTP $RC: $(cat "$TMP/renew-noauth.out")"
+
+# A malformed CSR over valid mTLS is refused and must not burn the cert.
+set +e
+RC=$(jq -n '{csr_pem:"not a csr"}' \
+  | curl -s -o "$TMP/renew-bad.out" -w "%{http_code}" --cacert "$LAB/pki/ca.pem" \
+      --cert "$ENROLL_STATE/client.pem" --key "$ENROLL_STATE/client.key" \
+      -X POST "https://${INGEST_HOST}:${MTLS_PORT}/agent/renew" \
+      -H "content-type: application/json" --data-binary @-)
+set -e
+[ "$RC" = "400" ] && pass "renew with malformed CSR refused (HTTP $RC)" \
+  || fail "renew with malformed CSR got HTTP $RC: $(cat "$TMP/renew-bad.out")"
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' && pass "existing cert still valid after refused renew" \
+  || fail "existing cert stopped working after refused renew"
+
+# A CA-signed cert for an agent that was never enrolled must be refused:
+# renew identity comes from the SAN and only enrolled agents may renew.
+cat > "$TMP/rogue.ext" <<EOF
+subjectAltName=URI:spiffe://safe-endpoint.local/tenant/tenant-a/agent/ROGUE-AGENT
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout "$TMP/rogue.key" -out "$TMP/rogue.csr" -subj "/CN=rogue" >/dev/null 2>&1
+openssl x509 -req -in "$TMP/rogue.csr" -CA "$LAB/pki/ca.pem" -CAkey "$LAB/pki/ca.key" \
+  -CAcreateserial -CAserial "$TMP/rogue.srl" -out "$TMP/rogue.pem" \
+  -days 1 -sha256 -extfile "$TMP/rogue.ext" >/dev/null 2>&1
+set +e
+RC=$(jq -n --arg csr "$RENEW_CSR" '{csr_pem:$csr}' \
+  | curl -s -o "$TMP/renew-rogue.out" -w "%{http_code}" --cacert "$LAB/pki/ca.pem" \
+      --cert "$TMP/rogue.pem" --key "$TMP/rogue.key" \
+      -X POST "https://${INGEST_HOST}:${MTLS_PORT}/agent/renew" \
+      -H "content-type: application/json" --data-binary @-)
+set -e
+[ "$RC" = "401" ] && pass "renew for unenrolled agent refused (HTTP $RC)" \
+  || fail "renew for unenrolled agent got HTTP $RC: $(cat "$TMP/renew-rogue.out")"
+
 # The plaintext enrollment token must have been single-use: a second enroll
 # with the same token must fail. A real CSR is required — issuance happens
 # before the token is consumed, so a bad CSR would fail for the wrong reason.
@@ -229,6 +283,31 @@ done
 printf '%s' "$RESULTS" | jq -e --arg id "$COMP_JOB_ID" \
   'any(.[]; .job_id == $id and .decision == "refused")' >/dev/null \
   || fail "unapproved mutation was not refused ($COMP_JOB_ID)"
+
+echo "[e2e] cert renewal: agent daemon auto-renews at 2/3 lifetime"
+# Lab ingest issues 300s agent certs (--agent-cert-ttl-secs), so the daemon
+# renews over mTLS roughly 100s after issuance and atomically replaces
+# client.pem. A changed serial proves the full renew -> persist ->
+# rebuild-client path ran against the real listener.
+OLD_SERIAL=$(openssl x509 -in "$ENROLL_STATE/client.pem" -noout -serial | cut -d= -f2)
+NEW_SERIAL=""
+for i in $(seq 1 90); do
+  NEW_SERIAL=$(openssl x509 -in "$ENROLL_STATE/client.pem" -noout -serial 2>/dev/null | cut -d= -f2 || true)
+  if [ -n "$NEW_SERIAL" ] && [ "$NEW_SERIAL" != "$OLD_SERIAL" ]; then
+    break
+  fi
+  sleep 3
+done
+[ -n "$NEW_SERIAL" ] && [ "$NEW_SERIAL" != "$OLD_SERIAL" ] \
+  && pass "agent cert auto-renewed ($OLD_SERIAL -> $NEW_SERIAL)" \
+  || fail "agent cert was not renewed within timeout (serial=$NEW_SERIAL)"
+openssl x509 -in "$ENROLL_STATE/client.pem" -noout -text 2>/dev/null \
+  | grep -q "URI:spiffe://safe-endpoint.local/tenant/tenant-a/agent/${ENROLL_AGENT_ID}" \
+  && pass "renewed cert carries correct SPIFFE SAN" \
+  || fail "renewed cert SAN mismatch"
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' && pass "renewed agent cert accepted over mTLS" \
+  || { echo "$HTTP"; fail "renewed agent cert rejected by mtls endpoint"; }
 
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="
