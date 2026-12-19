@@ -158,8 +158,9 @@ test counts.
 
 - [ ] Hyper-V/alternate-provider reboot acceptance; elevated terminal unavailable
   in the current session
-- [ ] VirtualBox Ubuntu 24.04 reboot SSH acceptance (banner-exchange hang;
-  Debian 12 and Rocky 9 reboot verified)
+- [x] VirtualBox Ubuntu 24.04 reboot SSH acceptance: repeated `vagrant reload`
+  passed after direct `ssh.service` provisioning and pinned host port 2202;
+  Debian 12 and Rocky 9 reboot verified
 - [x] Debian 12/Rocky 9 reboot acceptance: full power-cycle `vagrant reload`
   on both — agent auto-start, mTLS reconnect, telemetry resumed; apt
   end-to-end downgrade proven (dnf downgrade needs an artifact source)

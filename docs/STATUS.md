@@ -347,13 +347,13 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   `signer` service and dispatched via the token-guarded `/dispatch` shim.
 - Ubuntu 24.04 VM bootstrap is verified on this workstation with Vagrant 2.4.9
   and VirtualBox 7.2.24: the box cold-boots, provisions, and a snapshot restore
-  removes a marker written after baseline. Reboot acceptance is currently blocked:
-  both `vagrant reload` and an in-guest reboot leave port 2222 reachable but SSH
-  unable to complete a banner exchange; a subsequent forced halt/cold start
-  restores SSH. An isolated Hyper-V provider probe was blocked because Vagrant
-  is not running with administrative privileges. Debian 12 reboot/persistence
-  acceptance passed on VirtualBox for both Debian 12 and Rocky 9 (see Lab
-  validation).
+  removes a marker written after baseline. Ubuntu reboot acceptance passed twice
+  with `vagrant reload` after provisioning `ssh.service` directly and pinning
+  the Ubuntu forwarded SSH host port to 2202 (Ubuntu 24.04 socket activation
+  was unreliable across reload on this VirtualBox/host combination). An isolated
+  Hyper-V provider probe was blocked because Vagrant is not running with
+  administrative privileges. Debian 12 reboot/persistence acceptance passed on
+  VirtualBox for both Debian 12 and Rocky 9 (see Lab validation).
 - Starting every compose service in one run exceeded this host's Docker Desktop
   resource limit (exit 137). Full-stack VM/action services should be run
   explicitly or with a resource profile appropriate for their acceptance scope;

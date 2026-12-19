@@ -15,3 +15,8 @@ else
   echo "unsupported package manager" >&2
   exit 1
 fi
+
+if [ -r /etc/os-release ] && grep -q '^ID=ubuntu$' /etc/os-release; then
+  systemctl disable --now ssh.socket || true
+  systemctl enable --now ssh.service
+fi
