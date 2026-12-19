@@ -29,6 +29,13 @@ jq -e '.payload' "$LAB/trust/policy.signed.json" >/dev/null || fail "policy miss
 jq -e '.payload' "$LAB/trust/approvers.signed.json" >/dev/null || fail "approvers missing"
 pass "signed trust material present"
 
+echo "[e2e] waiting for ingest DNS..."
+for i in $(seq 1 60); do
+  getent hosts "$INGEST_HOST" >/dev/null 2>&1 && break
+  sleep 1
+done
+getent hosts "$INGEST_HOST" >/dev/null 2>&1 || fail "ingest DNS did not become available"
+
 echo "[e2e] TLS negative: wrong CA must be rejected by a client that pins the real CA"
 # Use openssl as a basic negative probe (server presents real cert; a client
 # that trusts a different CA must fail). We build a throwaway wrong CA.
