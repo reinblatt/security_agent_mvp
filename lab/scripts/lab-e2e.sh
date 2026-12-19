@@ -109,5 +109,84 @@ curl -fsS "$API_URL/mcp/tools" | jq -e 'length > 0' >/dev/null && pass "api /mcp
 echo "[e2e] signer health reachable on mgmt network"
 curl -fsS "http://signer:8081/healthz" >/dev/null && pass "signer /healthz ok" || fail "signer /healthz failed"
 
+echo "[e2e] API read-only proposal dispatches a signed envelope to ingest"
+PROPOSE=$(curl -fsS \
+  -H "x-safe-tenant: tenant-a" \
+  -H 'x-safe-principal: {"kind":"ai_agent","id":"ai-lab"}' \
+  -H "content-type: application/json" \
+  -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
+  "$API_URL/mcp/tools/inventory")
+JOB_ID=$(printf '%s' "$PROPOSE" | jq -r '.job_id')
+JOB_STATE=$(printf '%s' "$PROPOSE" | jq -r '.state')
+[ -n "$JOB_ID" ] && [ "$JOB_ID" != "null" ] || fail "read-only proposal did not return a job id"
+[ "$JOB_STATE" = "dispatched" ] || fail "read-only proposal state=$JOB_STATE, expected dispatched"
+
+for i in $(seq 1 20); do
+  JOBS=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
+  JSON=$(printf '%s' "$JOBS" | grep -o '{.*}' || true)
+  if [ -n "$JSON" ]; then
+    for payload in $(printf '%s' "$JSON" | jq -r '.jobs[].payload' 2>/dev/null); do
+      decoded_job_id=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_id' 2>/dev/null || true)
+      if [ "$decoded_job_id" = "$JOB_ID" ]; then
+        pass "read-only job $JOB_ID dispatched to enrolled agent"
+        break 2
+      fi
+    done
+  fi
+  sleep 1
+done
+JSON=$(printf '%s' "$JOBS" | grep -o '{.*}' || true)
+FOUND=false
+if [ -n "$JSON" ]; then
+  for payload in $(printf '%s' "$JSON" | jq -r '.jobs[].payload' 2>/dev/null); do
+    decoded_job_id=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_id' 2>/dev/null || true)
+    [ "$decoded_job_id" = "$JOB_ID" ] && FOUND=true
+  done
+fi
+[ "$FOUND" = true ] || fail "dispatched job $JOB_ID absent from agent jobs"
+
+echo "[e2e] mutating proposal uses a lab-forged human approval and dispatches"
+MUT_PROPOSE=$(curl -fsS \
+  -H "x-safe-tenant: tenant-a" \
+  -H 'x-safe-principal: {"kind":"ai_agent","id":"ai-lab"}' \
+  -H "content-type: application/json" \
+  -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{\"name\":\"nginx\"},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
+  "$API_URL/mcp/tools/restart_service")
+MUT_JOB_ID=$(printf '%s' "$MUT_PROPOSE" | jq -r '.job_id')
+[ "$(printf '%s' "$MUT_PROPOSE" | jq -r '.state')" = "awaiting_approval" ] \
+  || fail "mutating job did not enter awaiting_approval"
+
+curl -fsS "$API_URL/jobs/${MUT_JOB_ID}/challenge?tenant_id=tenant-a&env=prod" > "$TMP/challenge.json"
+jq -e '.job_body' "$TMP/challenge.json" >/dev/null || fail "approval challenge missing job_body"
+jq '.job_body' "$TMP/challenge.json" > "$TMP/job-body.json"
+keyctl forge-approval \
+  --key "$LAB/trust/keys/approver-0.json" \
+  --set "$LAB/trust/approvers.signed.json" \
+  --approver-id alice \
+  --job "$TMP/job-body.json" \
+  --out "$TMP/approval.json" >/dev/null
+
+jq -n --slurpfile approval "$TMP/approval.json" \
+  '{env:"prod", assertions:$approval}' > "$TMP/approve-request.json"
+APPROVED=$(curl -fsS \
+  -H "content-type: application/json" \
+  --data-binary @"$TMP/approve-request.json" \
+  "$API_URL/jobs/${MUT_JOB_ID}/approve?tenant_id=tenant-a")
+[ "$(printf '%s' "$APPROVED" | jq -r '.state // empty' 2>/dev/null)" = "" ] && { echo "$APPROVED"; fail "approval request failed"; }
+[ "$(printf '%s' "$APPROVED" | jq -r '.state')" = "dispatched" ] \
+  || fail "approved mutating job did not dispatch"
+
+MUT_JOBS=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$ENROLL_STATE/client.pem" -key "$ENROLL_STATE/client.key" -quiet 2>/dev/null || true)
+MUT_JSON=$(printf '%s' "$MUT_JOBS" | grep -o '{.*}' || true)
+MUT_FOUND=false
+if [ -n "$MUT_JSON" ]; then
+  for payload in $(printf '%s' "$MUT_JSON" | jq -r '.jobs[].payload' 2>/dev/null); do
+    decoded_job_id=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_id' 2>/dev/null || true)
+    [ "$decoded_job_id" = "$MUT_JOB_ID" ] && MUT_FOUND=true
+  done
+fi
+[ "$MUT_FOUND" = true ] && pass "approved mutating job $MUT_JOB_ID dispatched to enrolled agent" \
+  || fail "approved mutating job $MUT_JOB_ID absent from agent jobs"
+
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="

@@ -24,7 +24,8 @@ test counts.
   - [~] Minimal Docker lab bring-up: Linux CI container test/clippy gate passes;
     `lab/scripts/run-lab.ps1` builds the shared lab image and the core compose
     stack (db/init/ingest/signer/api/enrollment agent) passes lab-e2e TLS,
-    mTLS, enrollment, and forged-envelope checks
+    mTLS, enrollment, forged-envelope checks, and API read-only proposal signing +
+    ingest dispatch checks
 - [x] Phase 1 — proto, signing, trust, agent acceptance core
   - [x] Envelope/JobBody canonical bytes and typed params
   - [x] Agent ordered acceptance, replay, and audit units
@@ -119,7 +120,10 @@ test counts.
 - [~] Jobs
   - [x] Envelope/agent acceptance and replay units
   - [x] Approval, AI approver, self-approval, compromised-control-plane units
-  - [ ] End-to-end control-plane/agent/DB acceptance drill
+  - [~] End-to-end control-plane/agent/DB acceptance drill
+    - [x] Lab read-only MCP proposal signs and dispatches through API → signer →
+      ingest to an enrolled agent (decoded envelope payload verified over mTLS)
+    - [ ] Mutating approval and result/audit persistence drill
 - [~] Actions
   - [~] Diagnose planted fault: one failed-unit fault verified on Debian 12;
     remaining `lab/faults/` scenarios not yet authored

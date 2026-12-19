@@ -754,8 +754,8 @@ async fn approve_job(
         "approved job missing envelope".into(),
     ))?)
     .await?;
-    state.service.mark_dispatched(&id, now()).await?;
-    Ok(Json(rec))
+    let dispatched = state.service.mark_dispatched(&id, now()).await?;
+    Ok(Json(dispatched))
 }
 
 /// Ask the separate signer process to sign the exact canonical payload bytes.
