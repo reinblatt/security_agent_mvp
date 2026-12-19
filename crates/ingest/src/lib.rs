@@ -69,6 +69,11 @@ pub struct IngestService {
     audit_entries: BTreeMap<String, Vec<proto::AuditEntry>>,
     /// Latest successful inventory report per agent (§12 inventory view).
     inventory: BTreeMap<String, InventorySnapshot>,
+    /// Module-rollout health counters per (agent, module, version), fed by
+    /// `POST /agent/module-report` (§11 Phase 7). In-memory: a restart resets
+    /// the error-rate window, which only delays an automatic-halt decision —
+    /// it can never fabricate health.
+    module_stats: BTreeMap<(String, String, String), proto::ModuleStat>,
 }
 
 /// Latest inventory report an agent posted (`/agent/result` for an
@@ -100,6 +105,7 @@ impl IngestService {
             audit_heads: BTreeMap::new(),
             audit_entries: BTreeMap::new(),
             inventory: BTreeMap::new(),
+            module_stats: BTreeMap::new(),
         }
     }
 
@@ -282,6 +288,55 @@ impl IngestService {
             .or_default()
             .extend(upload.entries);
         Ok(count)
+    }
+
+    /// `POST /agent/module-report` (§11 Phase 7): agents report the outcome of
+    /// each module-rollout check (adopted version health, or a candidate that
+    /// failed fetch/verify/sandbox). Identity comes from the verified
+    /// client-cert SAN; counters accumulate per (agent, module, version) so
+    /// the control plane can apply the canary error-rate halt threshold.
+    pub fn record_module_report(
+        &mut self,
+        agent_id: &str,
+        report: &proto::ModuleReport,
+    ) -> Result<(), IngestError> {
+        if report.modules.len() > 128 {
+            return Err(IngestError::BadRequest("too many module statuses"));
+        }
+        for status in &report.modules {
+            if status.name.is_empty()
+                || status.name.len() > 128
+                || status.version.is_empty()
+                || status.version.len() > 128
+                || !matches!(status.outcome.as_str(), "ok" | "failed")
+            {
+                return Err(IngestError::BadRequest("invalid module status"));
+            }
+            let key = (
+                agent_id.to_string(),
+                status.name.clone(),
+                status.version.clone(),
+            );
+            let stat = self.module_stats.entry(key).or_insert_with(|| {
+                proto::ModuleStat {
+                    agent_id: agent_id.to_string(),
+                    name: status.name.clone(),
+                    version: status.version.clone(),
+                    total: 0,
+                    failures: 0,
+                }
+            });
+            stat.total += 1;
+            if status.outcome == "failed" {
+                stat.failures += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Aggregated module-rollout counters (control-plane read path).
+    pub fn module_stats(&self) -> Vec<proto::ModuleStat> {
+        self.module_stats.values().cloned().collect()
     }
 
     /// Stored audit entries for one agent (lab/test inspection).

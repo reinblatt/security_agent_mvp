@@ -715,6 +715,40 @@ pub struct RenewResponse {
     pub cert_chain_pem: String,
 }
 
+/// One module-rollout outcome reported by an agent
+/// (`POST /agent/module-report`, §11 Phase 7).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleStatus {
+    pub name: String,
+    /// Version evaluated this cycle: the adopted version on success/uptodate,
+    /// or the candidate version that failed verification/health check.
+    pub version: String,
+    /// `ok` or `failed`.
+    pub outcome: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Batch of module outcomes from one agent update-check cycle.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleReport {
+    pub modules: Vec<ModuleStatus>,
+}
+
+/// Aggregated per-(agent, module, version) rollout counters, served to the
+/// control plane by `GET /module-stats` (lab dispatch-token guard).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleStat {
+    pub agent_id: String,
+    pub name: String,
+    pub version: String,
+    pub total: u64,
+    pub failures: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

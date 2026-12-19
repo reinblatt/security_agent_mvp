@@ -193,6 +193,21 @@ where
                 )
             }
         }
+        // Module-rollout health counters (§11 Phase 7): same shared-token
+        // guard as /results; a rollout controller polls this to apply the
+        // canary error-rate halt threshold.
+        ("GET", "/module-stats") if allow_dispatch => {
+            if !dispatch_authorized(svc, &headers).await {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                let svc = svc.lock().await;
+                (
+                    "200 OK",
+                    serde_json::to_string(&svc.module_stats())
+                        .unwrap_or_else(|_| "[]".into()),
+                )
+            }
+        }
         ("GET", "/audit") if allow_dispatch => {
             if !dispatch_authorized(svc, &headers).await {
                 ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
@@ -259,6 +274,21 @@ where
             }
             Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
         },
+        ("POST", "/agent/module-report") => {
+            match serde_json::from_str::<proto::ModuleReport>(body) {
+                Ok(r) => {
+                    let mut svc = svc.lock().await;
+                    match svc.authenticate_client(peer_san) {
+                        Ok(id) => match svc.record_module_report(&id.agent_id, &r) {
+                            Ok(()) => ("200 OK", "{\"ok\":true}".into()),
+                            Err(e) => err_response(e),
+                        },
+                        Err(e) => err_response(e),
+                    }
+                }
+                Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
+            }
+        }
         ("POST", "/agent/renew") => match serde_json::from_str::<RenewRequest>(body) {
             Ok(r) => {
                 let mut svc = svc.lock().await;

@@ -96,16 +96,37 @@ impl ArtifactFetcher {
         release: &TargetRelease,
     ) -> Result<Vec<u8>, FetchError> {
         let url = meta.artifact_url(release).ok_or(FetchError::NoRepository)?;
-        tokio::time::timeout(self.timeout, self.fetch_url(tls, &url, release))
+        self.get_url(tls, &url, Some(release)).await
+    }
+
+    /// GET arbitrary bytes from `url` with **no** integrity pin. Only for
+    /// fetching signed metadata documents (e.g. `targets.json`) — the
+    /// signature on the document is the integrity check. Artifact bytes must
+    /// always go through [`Self::fetch`].
+    pub async fn get_bytes(
+        &self,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        url: &str,
+    ) -> Result<Vec<u8>, FetchError> {
+        self.get_url(tls, url, None).await
+    }
+
+    async fn get_url(
+        &self,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        url: &str,
+        release: Option<&TargetRelease>,
+    ) -> Result<Vec<u8>, FetchError> {
+        tokio::time::timeout(self.timeout, self.get_url_inner(tls, url, release))
             .await
             .map_err(|_| FetchError::Timeout)?
     }
 
-    async fn fetch_url(
+    async fn get_url_inner(
         &self,
         tls: Option<Arc<rustls::ClientConfig>>,
         url: &str,
-        release: &TargetRelease,
+        release: Option<&TargetRelease>,
     ) -> Result<Vec<u8>, FetchError> {
         let target = HttpTarget::parse(url)?;
         let tcp = TcpStream::connect((target.host.as_str(), target.port))
@@ -135,7 +156,7 @@ impl ArtifactFetcher {
         &self,
         stream: &mut S,
         target: &HttpTarget,
-        release: &TargetRelease,
+        release: Option<&TargetRelease>,
     ) -> Result<Vec<u8>, FetchError>
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -158,7 +179,9 @@ impl ArtifactFetcher {
         }
 
         let body = read_body(stream, &headers, rest, self.max_bytes).await?;
-        verify_pin(release, &body)?;
+        if let Some(release) = release {
+            verify_pin(release, &body)?;
+        }
         Ok(body)
     }
 }
