@@ -3,7 +3,7 @@
 Authoritative remaining-work checklist: [IMPLEMENTATION_CHECKLIST.md](IMPLEMENTATION_CHECKLIST.md).
 Update the checklist whenever implementation or acceptance status changes.
 
-**Last updated:** December 2026
+**Last updated:** December 19, 2026
 **Spec:** `REBUILD_SPEC.md` (authoritative)
 **Workspace tests:** 217 passing (`cargo test --workspace`)
 **Lint gate:** `cargo clippy --workspace --all-targets -- -D warnings` exits 0
@@ -366,3 +366,20 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   are informational and do not fail `clippy -D warnings` (exit code 0).
 - ML-DSA signing is stack-heavy in debug builds; the `ml-dsa` `alloc` feature is
   enabled to avoid test-thread stack overflows.
+
+## Resume handoff — December 19, 2026
+
+- Latest CI and CodeQL checks pass on commit `90d250d`
+  (`fix(vm): stabilize Ubuntu reboot SSH`).
+- Ubuntu 24.04 VirtualBox reboot/SSH acceptance passed twice with
+  `vagrant reload` after direct `ssh.service` provisioning and a pinned
+  forwarded host port of 2202.
+- The remaining Hyper-V/alternate-provider reboot blocker requires elevated
+  terminal privileges in the current session.
+- Recommended next implementation target: **full CSR issuance/renewal
+  acceptance** (Phase 2). Start with real issuance and renewal in the bounded
+  lab, verify SPIFFE/tenant identity binding and fail-closed rejection cases,
+  then update this checklist.
+- Other ready roadmap candidates: internal signer API mTLS compose acceptance;
+  JWKS refresh/rekey live acceptance; bad-build canary halt/rollback lab
+  acceptance.

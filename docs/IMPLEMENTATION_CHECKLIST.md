@@ -164,6 +164,7 @@ test counts.
 - [x] Debian 12/Rocky 9 reboot acceptance: full power-cycle `vagrant reload`
   on both — agent auto-start, mTLS reconnect, telemetry resumed; apt
   end-to-end downgrade proven (dnf downgrade needs an artifact source)
+
 - [~] Docker full-stack resource profile/CI acceptance
   - [~] Core Docker lab resource profile documented; launcher validates
     Docker memory and CI runs the bounded compose stack + lab-e2e
@@ -176,3 +177,13 @@ test counts.
 - [x] Local RS256 JWKS OIDC smoke
 - [x] API↔signer mTLS certificate enforcement
 - [x] Rocky/Debian VM provisioning and snapshot restore smoke
+
+## Resume handoff — December 19, 2026
+
+- CI lint/lab-up and CodeQL pass on commit `90d250d`
+  (`fix(vm): stabilize Ubuntu reboot SSH`).
+- Recommended next target: full CSR issuance/renewal acceptance (Phase 2).
+  Begin in the bounded lab by exercising real issuance and renewal, preserving
+  SPIFFE/tenant identity binding, and covering fail-closed rejection cases.
+- Remaining Hyper-V/alternate-provider reboot acceptance requires elevated
+  terminal privileges.
