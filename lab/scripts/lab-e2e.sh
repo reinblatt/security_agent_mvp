@@ -49,6 +49,7 @@ echo "[e2e] TLS: enroll endpoint serves TLS with our CA"
 if curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/"; then
   pass "enroll endpoint TLS verified by private CA"
 else
+  curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -v -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/" 2>&1 || true
   fail "enroll endpoint not verified by private CA"
 fi
 
