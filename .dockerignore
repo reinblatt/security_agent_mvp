@@ -1,0 +1,13 @@
+.git
+.github
+.status
+.vscode
+.devin
+.opencode
+
+target
+**/target
+lab/vm
+lab/mirror
+
+*.log
