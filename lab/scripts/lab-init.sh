@@ -89,6 +89,26 @@ cat > "$OUT/ingest/bootstrap-token.json" <<EOF
 }
 EOF
 
+# VM bootstrap records used by the bounded lab's ingest startup.
+for VM in 1 2; do
+  VM_TOKEN=$(openssl rand -hex 32)
+  VM_TOKEN_HASH=$(printf '%s' "$VM_TOKEN" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d ' \n')
+  cat > "$OUT/ingest/vm-token-${VM}.json" <<EOF
+{
+  "token": "${VM_TOKEN}",
+  "record": {
+    "token_hash_hex": "${VM_TOKEN_HASH}",
+    "tenant_id": "tenant-a",
+    "env": "prod",
+    "max_uses": 1,
+    "uses": 0,
+    "expires_at": 4102444800,
+    "created_by": "lab-init"
+  }
+}
+EOF
+done
+
 # Pre-enrolled agent record matching the issued client cert (lab convenience).
 cat > "$OUT/ingest/bootstrap-agent.json" <<EOF
 {
