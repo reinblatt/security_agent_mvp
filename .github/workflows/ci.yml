@@ -66,3 +66,9 @@ jobs:
           docker compose -f lab/compose.lab.yml build init
           docker compose -f lab/compose.lab.yml up -d db init ingest signer api agent-enroll mirror
           docker compose -f lab/compose.lab.yml run --rm test-runner
+
+      - name: Collect lab logs on failure
+        if: failure()
+        run: |
+          docker compose -f lab/compose.lab.yml ps
+          docker compose -f lab/compose.lab.yml logs --no-color
