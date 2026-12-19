@@ -212,6 +212,12 @@ impl TargetsMetadata {
             .any(|r| r.kind == kind && r.name == name && r.version == version && r.revoked)
     }
 
+    /// Whether `release`'s ring is eligible for `agent_id` under this plan.
+    /// Used by rollback paths that must not install a ring-gated version.
+    pub fn release_eligible_for(&self, release: &TargetRelease, agent_id: &str) -> bool {
+        ring_eligible(self.plan.ring_for_agent(agent_id), release.ring)
+    }
+
     /// Decide what an agent should run. Updates only go forward; a revoked
     /// running version always triggers a rollback.
     pub fn select(

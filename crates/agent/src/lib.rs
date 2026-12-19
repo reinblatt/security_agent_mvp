@@ -14,6 +14,7 @@ pub mod identity;
 pub mod seen;
 pub mod transport;
 pub mod updates;
+pub mod updater;
 
 pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
@@ -41,6 +42,7 @@ pub fn load_identity_key(path: &std::path::Path) -> Result<crypto::HybridSecretK
 }
 pub use fetch::{ArtifactFetcher, FetchError, DEFAULT_MAX_ARTIFACT_BYTES};
 pub use seen::SeenSet;
+pub use updater::{report_for, ModuleUpdater};
 pub use updates::{
     StubWasmExecutor, UpdateEvaluator, WasiPreopen, WasmExecutor, WasmLoadError, WasmtimeExecutor,
     DEFAULT_MODULE_FUEL,
