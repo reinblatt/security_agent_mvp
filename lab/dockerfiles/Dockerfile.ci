@@ -4,6 +4,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     ca-certificates pkg-config libssl-dev openssl cmake clang make git xxd \
  && rm -rf /var/lib/apt/lists/*
 
+RUN rustup component add clippy
+
 WORKDIR /workspace
 COPY . /workspace
 

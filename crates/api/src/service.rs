@@ -233,6 +233,39 @@ impl ApiService {
         Ok((body, challenge))
     }
 
+    /// Prepare the signed payload for an automatically-approved read-only job.
+    pub async fn prepare_read_only(
+        &self,
+        job_id: &str,
+        now: i64,
+    ) -> Result<JobBody, ApiError> {
+        if let Some(body) = self.store.get_pending(job_id).await? {
+            return Ok(body);
+        }
+        let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
+        if rec.action.is_mutating() || rec.state != JobState::Approved {
+            return Err(ApiError::BadRequest("job is not read-only and approved".into()));
+        }
+        let body = JobBody {
+            job_id: rec.id.clone(),
+            nonce: random_hex_128(),
+            tenant_id: rec.tenant_id.clone(),
+            agent_id: rec.agent_id.clone(),
+            action: rec.action,
+            params: rec.params.clone(),
+            issued_at: now,
+            expires_at: now + 900,
+            requested_by: rec.requested_by.clone(),
+            on_behalf_of: rec.on_behalf_of.clone(),
+            policy_version: self.policy_version,
+            trust_version: self.trust_version,
+        };
+        body.validate_structure()
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        self.store.insert_pending(job_id, &body).await?;
+        Ok(body)
+    }
+
     pub async fn grant(
         &self,
         principal: Principal,
@@ -550,6 +583,49 @@ impl ApiService {
                 .collect(),
         )
         .await?;
+        Ok(rec)
+    }
+
+    pub async fn mark_read_only_approved(
+        &self,
+        job_id: &str,
+        envelope: Envelope,
+        now: i64,
+    ) -> Result<JobRecord, ApiError> {
+        let mut rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
+        if rec.action.is_mutating() || rec.state != JobState::Approved {
+            return Err(ApiError::BadRequest(format!(
+                "job is {}",
+                rec.state.as_str()
+            )));
+        }
+        rec.envelope = Some(envelope);
+        rec.updated_at = now;
+        self.store.update_job(&rec).await?;
+        self.audit(now, &rec, "approved_read_only", None, Vec::new())
+            .await?;
+        Ok(rec)
+    }
+
+    pub async fn mark_dispatched(&self, job_id: &str, now: i64) -> Result<JobRecord, ApiError> {
+        let mut rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
+        if rec.state == JobState::Dispatched {
+            return Ok(rec);
+        }
+        if rec.state != JobState::Approved {
+            return Err(ApiError::BadRequest(format!(
+                "job is {}",
+                rec.state.as_str()
+            )));
+        }
+        let mut job = Job::new(rec.id.clone(), rec.action, rec.created_at);
+        job.restore(rec.state, rec.updated_at, Vec::new());
+        job.transition(JobState::Dispatched, now, None)?;
+        rec.state = job.state();
+        rec.updated_at = job.updated_at();
+        self.store.update_job(&rec).await?;
+        self.audit(now, &rec, "dispatched", None, Vec::new())
+            .await?;
         Ok(rec)
     }
 

@@ -21,6 +21,10 @@ test counts.
   - [x] `cargo clippy --workspace --all-targets -- -D warnings` passes
   - [x] Cargo deny/audit CI gates are fully established (`deny.toml` +
     `.cargo/audit.toml`; `cargo deny check` and `cargo audit` green locally)
+  - [~] Minimal Docker lab bring-up: Linux CI container test/clippy gate passes;
+    `lab/scripts/run-lab.ps1` builds the shared lab image and the core compose
+    stack (db/init/ingest/signer/api/enrollment agent) passes lab-e2e TLS,
+    mTLS, enrollment, and forged-envelope checks
 - [x] Phase 1 — proto, signing, trust, agent acceptance core
   - [x] Envelope/JobBody canonical bytes and typed params
   - [x] Agent ordered acceptance, replay, and audit units

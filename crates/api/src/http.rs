@@ -591,6 +591,21 @@ async fn propose_tool(
             now(),
         )
         .await?;
+    if resp.state == crate::jobs::JobState::Approved {
+        let body = state.service.prepare_read_only(&resp.job_id, now()).await?;
+        let envelope = sign_via_signer(&state, &body, &[]).await?;
+        state
+            .service
+            .mark_read_only_approved(&resp.job_id, envelope.clone(), now())
+            .await?;
+        dispatch_via_ingest(&state, &body.agent_id, envelope).await?;
+        let rec = state.service.mark_dispatched(&resp.job_id, now()).await?;
+        return Ok(Json(ProposeResponse {
+            job_id: rec.id,
+            state: rec.state,
+            console_url: rec.console_url,
+        }));
+    }
     Ok(Json(resp))
 }
 
@@ -735,6 +750,11 @@ async fn approve_job(
         .service
         .mark_approved_with_approvals(&id, envelope, approvals, now())
         .await?;
+    dispatch_via_ingest(&state, &rec.agent_id, rec.envelope.clone().ok_or(HttpError::Upstream(
+        "approved job missing envelope".into(),
+    ))?)
+    .await?;
+    state.service.mark_dispatched(&id, now()).await?;
     Ok(Json(rec))
 }
 
@@ -762,6 +782,45 @@ async fn sign_via_signer(
     resp.json::<Envelope>()
         .await
         .map_err(|e| HttpError::Signer(e.to_string()))
+}
+
+async fn dispatch_via_ingest(
+    state: &ApiState,
+    agent_id: &str,
+    envelope: Envelope,
+) -> Result<(), HttpError> {
+    let Some(upstream) = state.ingest_inventory.as_ref() else {
+        return Ok(());
+    };
+    let dispatch_url = if let Some(prefix) = upstream.url.strip_suffix("/inventory") {
+        format!("{prefix}/dispatch")
+    } else {
+        return Err(HttpError::Upstream(
+            "ingest inventory URL must end in /inventory".into(),
+        ));
+    };
+    let mut request = upstream
+        .client
+        .post(dispatch_url)
+        .json(&proto::DispatchRequest {
+            agent_id: agent_id.to_string(),
+            envelope,
+        });
+    if let Some(token) = upstream.token.as_ref() {
+        request = request.header("x-dispatch-token", token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| HttpError::Upstream(e.to_string()))?;
+    if !response.status().is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(HttpError::Upstream(format!(
+            "dispatch failed: {}",
+            text
+        )));
+    }
+    Ok(())
 }
 
 /// Expose the typed parameter shape for read-only tools in the catalog.

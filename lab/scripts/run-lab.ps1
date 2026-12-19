@@ -3,8 +3,8 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $compose = "$root/lab/compose.lab.yml"
 
-Write-Host "[lab] building docker lab from $root"
-docker compose -f $compose build
+Write-Host "[lab] building minimal docker lab image from $root"
+docker compose -f $compose build init
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($BuildOnly) {
     exit 0
