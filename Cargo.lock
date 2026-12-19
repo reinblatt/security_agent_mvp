@@ -1825,9 +1825,11 @@ dependencies = [
 name = "keyctl"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ciborium",
  "crypto",
  "hex",
+ "p256",
  "proto",
  "serde",
  "serde_json",

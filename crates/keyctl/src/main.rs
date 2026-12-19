@@ -21,6 +21,8 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl forge-approval --key <approver-seed.json> --set <approvers.signed.json> --approver-id <id> --job <jobbody.json> --out <approval.json>");
     eprintln!("  keyctl publish-target --key <module-signer.json> [--existing <targets.signed.json>] --artifact <file> --kind agent|module --name <n> --version <v> [--ring canary|staged|stable] [--repository-base <url>] [--expires-at <unix>] --out-dir <mirror-dir>");
     eprintln!("  keyctl publish-target --key <module-signer.json> --existing <targets.signed.json> --kind <k> --name <n> --version <v> --revoke --out-dir <mirror-dir>");
+    eprintln!("  keyctl oidc-keygen --key <ec.pem> --kid <kid>   (prints public JWK)");
+    eprintln!("  keyctl oidc-mint --key <ec.pem> --kid <kid> --iss <iss> --aud <aud> --user <u> --tenant <t> [--kind human|ai_agent|system] [--ttl-secs N]");
     ExitCode::from(2)
 }
 
@@ -235,6 +237,56 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("publish-target failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "oidc-keygen" => {
+            let (Some(key), Some(kid)) = (arg_value(&args, "--key"), arg_value(&args, "--kid"))
+            else {
+                return usage();
+            };
+            match keyctl::oidc_keygen(Path::new(&key), &kid) {
+                Ok(jwk) => {
+                    println!("{}", serde_json::to_string(&jwk).unwrap());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("oidc-keygen failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "oidc-mint" => {
+            let (Some(key), Some(kid), Some(iss), Some(aud), Some(user), Some(tenant)) = (
+                arg_value(&args, "--key"),
+                arg_value(&args, "--kid"),
+                arg_value(&args, "--iss"),
+                arg_value(&args, "--aud"),
+                arg_value(&args, "--user"),
+                arg_value(&args, "--tenant"),
+            ) else {
+                return usage();
+            };
+            let ttl = arg_value(&args, "--ttl-secs")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3600);
+            match keyctl::oidc_mint(
+                Path::new(&key),
+                &kid,
+                &iss,
+                &aud,
+                &user,
+                &tenant,
+                arg_value(&args, "--kind").as_deref(),
+                ttl,
+            ) {
+                Ok(jwt) => {
+                    println!("{jwt}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("oidc-mint failed: {e}");
                     ExitCode::FAILURE
                 }
             }

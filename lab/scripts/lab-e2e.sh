@@ -200,27 +200,9 @@ for i in $(seq 1 30); do
 done
 curl -fsS "$OIDC_API/healthz" >/dev/null || fail "api-oidc /healthz failed"
 
-b64url_raw() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
-hex_b64url() {
-  local esc
-  esc=$(printf '%s' "$1" | sed 's/\(..\)/\\x\1/g')
-  printf '%b' "$esc" | base64 -w0 | tr '+/' '-_' | tr -d '='
-}
-rsa_jwk() { # key.pem kid -> compact JWK JSON
-  local mod_hex
-  mod_hex=$(openssl rsa -in "$1" -pubout -modulus -noout | cut -d= -f2)
-  mod_hex="${mod_hex#00}"
-  printf '{"kty":"RSA","kid":"%s","use":"sig","alg":"RS256","n":"%s","e":"AQAB"}' \
-    "$2" "$(hex_b64url "$mod_hex")"
-}
-mint_jwt() { # key.pem kid preferred_username tenant kind -> RS256 JWT
-  local hdr pay sig now exp
-  now=$(date +%s); exp=$((now + 3600))
-  hdr=$(printf '{"alg":"RS256","typ":"JWT","kid":"%s"}' "$2" | b64url_raw)
-  pay=$(printf '{"iss":"lab-oidc","aud":"lab-api","sub":"%s","preferred_username":"%s","tenant":"%s","kind":"%s","iat":%d,"exp":%d}' \
-    "$3" "$3" "$4" "$5" "$now" "$exp" | b64url_raw)
-  sig=$(printf '%s.%s' "$hdr" "$pay" | openssl dgst -sha256 -sign "$1" | b64url_raw)
-  printf '%s.%s.%s\n' "$hdr" "$pay" "$sig"
+mint_jwt() { # key.pem kid preferred_username tenant kind -> ES256 JWT
+  keyctl oidc-mint --key "$1" --kid "$2" --iss lab-oidc --aud lab-api \
+    --user "$3" --tenant "$4" --kind "$5"
 }
 api_jobs_code() { # token -> http_code for the tenant-scoped read probe
   curl -s -o /dev/null -w "%{http_code}" --noproxy '*' \
@@ -234,11 +216,11 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" --noproxy '*' \
 [ "$CODE" = "401" ] && pass "api-oidc refuses missing bearer token" || fail "api-oidc missing token got HTTP $CODE"
 
 TOK_A=$(mint_jwt /lab/oidc/k1.pem lab-k1 alice tenant-a human)
-[ "$(api_jobs_code "$TOK_A")" = "200" ] && pass "api-oidc accepts valid RS256 JWT" \
+[ "$(api_jobs_code "$TOK_A")" = "200" ] && pass "api-oidc accepts valid ES256 JWT" \
   || fail "api-oidc rejected valid JWT (HTTP $(api_jobs_code "$TOK_A"))"
 
 # A JWT signed by a key not in the JWKS must fail even with a known kid.
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/evil.pem" >/dev/null 2>&1
+keyctl oidc-keygen --key "$TMP/evil.pem" --kid lab-k1 > /dev/null
 TOK_EVIL=$(mint_jwt "$TMP/evil.pem" lab-k1 alice tenant-a human)
 [ "$(api_jobs_code "$TOK_EVIL")" = "401" ] && pass "api-oidc rejects JWT signed by unknown key" \
   || fail "api-oidc accepted JWT signed by unknown key"
@@ -254,9 +236,9 @@ TOK_TENANT=$(mint_jwt /lab/oidc/k1.pem lab-k1 alice tenant-b human)
 echo "[e2e] OIDC: JWKS rekey is picked up by periodic refresh"
 # Rekey: publish a JWKS containing only the new key; the 2s refresh loop
 # must swap the set, after which old-key tokens fail and new-key tokens pass.
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$TMP/k2.pem" >/dev/null 2>&1
-K2_JWK=$(rsa_jwk "$TMP/k2.pem" lab-k2)
-printf '{"keys":[%s]}\n' "$K2_JWK" > /oidcstate/jwks.json
+keyctl oidc-keygen --key "$TMP/k2.pem" --kid lab-k2 > "$TMP/jwk-k2.json"
+K2_JWK=$(cat "$TMP/jwk-k2.json")
+jq -n --argjson k "$K2_JWK" '{keys:[$k]}' > /oidcstate/jwks.json
 TOK_B=$(mint_jwt "$TMP/k2.pem" lab-k2 bob tenant-a human)
 REFRESHED=""
 for i in $(seq 1 20); do
@@ -273,7 +255,7 @@ printf 'this is not json\n' > /oidcstate/jwks.json
 sleep 5
 [ "$(api_jobs_code "$TOK_B")" = "200" ] && pass "api-oidc retained JWKS after failed refresh" \
   || fail "api-oidc lost JWKS after a failed refresh"
-printf '{"keys":[%s]}\n' "$K2_JWK" > /oidcstate/jwks.json
+jq -n --argjson k "$K2_JWK" '{keys:[$k]}' > /oidcstate/jwks.json
 
 echo "[e2e] API read-only proposal dispatches a signed envelope to ingest"
 PROPOSE=$(curl -fsS \

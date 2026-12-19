@@ -520,6 +520,88 @@ pub fn public_json(public: &HybridPublicKey) -> serde_json::Value {
     })
 }
 
+// ---- OIDC lab fixture (§12 identity) -------------------------------------
+//
+// `oidc-keygen`/`oidc-mint` produce ES256 (P-256/ECDSA-SHA256) keys, JWKS
+// documents, and JWTs for the lab's OIDC-mode API acceptance. These are test
+// fixtures only — production identity comes from a real IdP.
+
+use base64::Engine as _;
+use p256::ecdsa::signature::Signer as _;
+use p256::ecdsa::{Signature, SigningKey};
+use p256::elliptic_curve::Generate as _;
+use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _};
+
+fn b64url(data: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
+}
+
+fn oidc_load_key(key_path: &Path) -> Result<SigningKey, KeyctlError> {
+    let pem = std::fs::read_to_string(key_path)?;
+    SigningKey::from_pkcs8_pem(&pem).map_err(|e| KeyctlError::Crypto(e.to_string()))
+}
+
+/// Generate a P-256 signing key, write it as PKCS#8 PEM to `key_path`
+/// (0600), and return the public JWK for a JWKS `keys` array.
+pub fn oidc_keygen(key_path: &Path, kid: &str) -> Result<serde_json::Value, KeyctlError> {
+    let sk = SigningKey::generate();
+    let pem = sk
+        .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+        .map_err(|e| KeyctlError::Crypto(e.to_string()))?;
+    write_private(key_path, pem.as_bytes())?;
+    Ok(oidc_jwk(&sk, kid))
+}
+
+fn oidc_jwk(sk: &SigningKey, kid: &str) -> serde_json::Value {
+    let point = sk.verifying_key().to_sec1_point(false);
+    let bytes = point.as_bytes();
+    serde_json::json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "kid": kid,
+        "use": "sig",
+        "alg": "ES256",
+        "x": b64url(&bytes[1..33]),
+        "y": b64url(&bytes[33..65]),
+    })
+}
+
+/// Mint an ES256 JWT. Claims mirror what `api`'s OIDC verifier requires:
+/// `iss`, `aud`, `preferred_username`, `tenant`, optional `kind`
+/// (`human`|`ai_agent`|`system`, default `ai_agent`), `iat`/`exp`.
+#[allow(clippy::too_many_arguments)]
+pub fn oidc_mint(
+    key_path: &Path,
+    kid: &str,
+    issuer: &str,
+    audience: &str,
+    preferred_username: &str,
+    tenant: &str,
+    kind: Option<&str>,
+    ttl_secs: i64,
+) -> Result<String, KeyctlError> {
+    let sk = oidc_load_key(key_path)?;
+    let now = now_unix();
+    let header = serde_json::json!({"alg": "ES256", "typ": "JWT", "kid": kid});
+    let payload = serde_json::json!({
+        "iss": issuer,
+        "aud": audience,
+        "sub": preferred_username,
+        "preferred_username": preferred_username,
+        "tenant": tenant,
+        "kind": kind.unwrap_or("ai_agent"),
+        "iat": now,
+        "exp": now + ttl_secs,
+    });
+    let input = format!(
+        "{}.{}",
+        b64url(header.to_string().as_bytes()),
+        b64url(payload.to_string().as_bytes())
+    );
+    let sig: Signature = sk.sign(input.as_bytes());
+    Ok(format!("{input}.{}", b64url(&sig.to_bytes())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +889,93 @@ mod tests {
             &dir.join("bad.json"),
         )
         .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oidc_keygen_and_mint_roundtrip() {
+        use p256::ecdsa::signature::Verifier as _;
+        use p256::ecdsa::VerifyingKey;
+
+        let dir = tempdir("oidc");
+        let key_path = dir.join("k1.pem");
+        let jwk = oidc_keygen(&key_path, "lab-k1").unwrap();
+        assert_eq!(jwk["kty"], "EC");
+        assert_eq!(jwk["crv"], "P-256");
+        assert_eq!(jwk["alg"], "ES256");
+        assert_eq!(jwk["kid"], "lab-k1");
+
+        let jwt = oidc_mint(
+            &key_path,
+            "lab-k1",
+            "lab-oidc",
+            "lab-api",
+            "alice",
+            "tenant-a",
+            Some("human"),
+            3600,
+        )
+        .unwrap();
+        let mut parts = jwt.split('.');
+        let (h, p, s) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
+        assert!(parts.next().is_none());
+        let header: serde_json::Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(h)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(header["alg"], "ES256");
+        assert_eq!(header["kid"], "lab-k1");
+        let payload: serde_json::Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(p)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["preferred_username"], "alice");
+        assert_eq!(payload["tenant"], "tenant-a");
+        assert_eq!(payload["kind"], "human");
+
+        // The JWS signature is raw r||s and verifies over the signing input.
+        let sk = oidc_load_key(&key_path).unwrap();
+        let vk = VerifyingKey::from(&sk);
+        let sig_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(s)
+            .unwrap();
+        assert_eq!(sig_bytes.len(), 64);
+        let sig = Signature::from_slice(&sig_bytes).unwrap();
+        let input = format!("{h}.{p}");
+        vk.verify(input.as_bytes(), &sig).unwrap();
+
+        // A different key must not verify.
+        let other = dir.join("k2.pem");
+        oidc_keygen(&other, "lab-k2").unwrap();
+        let jwt2 = oidc_mint(
+            &other, "lab-k2", "lab-oidc", "lab-api", "bob", "tenant-a", None, 60,
+        )
+        .unwrap();
+        let sig2 = jwt2.split('.').nth(2).unwrap();
+        let sig2_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(sig2)
+            .unwrap();
+        let sig2 = Signature::from_slice(&sig2_bytes).unwrap();
+        assert!(vk
+            .verify(
+                format!(
+                    "{}.{}",
+                    jwt2.split('.').next().unwrap(),
+                    jwt2.split('.').nth(1).unwrap()
+                )
+                .as_bytes(),
+                &sig2
+            )
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

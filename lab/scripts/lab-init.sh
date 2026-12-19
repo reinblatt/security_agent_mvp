@@ -177,28 +177,14 @@ EOF
 echo -n "$ENROLL_TOKEN" > "$OUT/ingest/enroll-agent-token"
 chmod 600 "$OUT/ingest/enroll-agent-token"
 
-# OIDC lab fixture: an RSA-2048 signing key whose public half is served as a
-# JWKS document by the `jwks` nginx on the mgmt network. The private key
+# OIDC lab fixture: an ES256 (P-256) signing key whose public half is served
+# as a JWKS document by the `jwks` nginx on the mgmt network. The private key
 # stays in the lab state volume for the e2e runner's token minter; only the
 # public JWK crosses into oidcstate (which is web-served).
 echo "[lab-init] generating OIDC JWKS fixture..."
 mkdir -p "$OUT/oidc" /oidc
-hex_b64url() {
-  local esc
-  esc=$(printf '%s' "$1" | sed 's/\(..\)/\\x\1/g')
-  printf '%b' "$esc" | base64 -w0 | tr '+/' '-_' | tr -d '='
-}
-rsa_jwk() { # key.pem kid -> compact JWK JSON
-  local mod_hex
-  mod_hex=$(openssl rsa -in "$1" -pubout -modulus -noout | cut -d= -f2)
-  mod_hex="${mod_hex#00}"
-  printf '{"kty":"RSA","kid":"%s","use":"sig","alg":"RS256","n":"%s","e":"AQAB"}' \
-    "$2" "$(hex_b64url "$mod_hex")"
-}
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-  -out "$OUT/oidc/k1.pem" >/dev/null 2>&1
-chmod 600 "$OUT/oidc/k1.pem"
-printf '{"keys":[%s]}\n' "$(rsa_jwk "$OUT/oidc/k1.pem" lab-k1)" > /oidc/jwks.json
+keyctl oidc-keygen --key "$OUT/oidc/k1.pem" --kid lab-k1 > "$OUT/oidc/jwk-k1.json"
+jq -n --argjson k "$(cat "$OUT/oidc/jwk-k1.json")" '{keys:[$k]}' > /oidc/jwks.json
 
 touch "$OUT/.initialized"
 echo "[lab-init] done."
