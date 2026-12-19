@@ -146,7 +146,7 @@ services:
           --tls-cert /var/lib/safe-endpoint/client.pem \
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
-          --poll-secs 300 \
+          --poll-secs 2 \
           --inventory-secs 30
 
   # Agent that performs real §8 first-boot enrollment at container start:
@@ -192,7 +192,7 @@ services:
           --tls-cert /var/lib/safe-endpoint/client.pem \
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
-          --poll-secs 300 \
+          --poll-secs 2 \
           --inventory-secs 30
 
   agent-ubuntu-prod:

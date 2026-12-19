@@ -76,7 +76,12 @@ test counts.
   - [ ] Internal signer API mTLS end-to-end compose acceptance
 - [~] Phase 5 — WebAuthn approvals
   - [x] Domain/assertion verification paths and compromise drill units
-  - [ ] Real authenticator/console end-to-end acceptance
+  - [~] Real authenticator/console end-to-end acceptance
+    - [x] Lab high-fidelity approval ceremony: mutating MCP proposal enters
+      awaiting_approval, `keyctl forge-approval` produces and submits a realistic
+      assertion, API signs and dispatches, and the envelope is verified on the
+      enrolled agent mTLS queue
+    - [ ] Physical authenticator/browser acceptance
   - [ ] Agent-side approval verification with real approver-set metadata
 - [~] Phase 6 — hybrid metadata/audit
   - [x] Hybrid Ed25519/ML-DSA behavior in unit tests
@@ -123,7 +128,8 @@ test counts.
   - [~] End-to-end control-plane/agent/DB acceptance drill
     - [x] Lab read-only MCP proposal signs and dispatches through API → signer →
       ingest to an enrolled agent (decoded envelope payload verified over mTLS)
-    - [ ] Mutating approval and result/audit persistence drill
+    - [x] Lab mutating MCP proposal, human approval, signer, and ingest dispatch
+    - [ ] Result/audit persistence drill
 - [~] Actions
   - [~] Diagnose planted fault: one failed-unit fault verified on Debian 12;
     remaining `lab/faults/` scenarios not yet authored

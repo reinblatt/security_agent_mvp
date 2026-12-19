@@ -182,6 +182,39 @@ where
                 )
             }
         }
+        ("GET", "/results") if allow_dispatch => {
+            if !dispatch_authorized(svc, &headers).await {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                let svc = svc.lock().await;
+                (
+                    "200 OK",
+                    serde_json::to_string(&svc.results())
+                        .unwrap_or_else(|_| "[]".into()),
+                )
+            }
+        }
+        ("GET", "/audit") if allow_dispatch => {
+            if !dispatch_authorized(svc, &headers).await {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                let agent_id = headers
+                    .iter()
+                    .find(|(k, _)| k == "x-agent-id")
+                    .map(|(_, v)| v.clone());
+                match agent_id {
+                    Some(agent_id) => {
+                        let svc = svc.lock().await;
+                        (
+                            "200 OK",
+                            serde_json::to_string(svc.audit_entries(&agent_id))
+                                .unwrap_or_else(|_| "[]".into()),
+                        )
+                    }
+                    None => ("400 Bad Request", "{\"error\":\"missing_agent_id\"}".into()),
+                }
+            }
+        }
         // Scheduled telemetry push (§12): agent posts its inventory JSON on a
         // cadence; identity comes from the verified client-cert SAN.
         ("POST", "/agent/inventory") => match serde_json::from_str::<serde_json::Value>(body) {

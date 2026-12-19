@@ -188,5 +188,34 @@ fi
 [ "$MUT_FOUND" = true ] && pass "approved mutating job $MUT_JOB_ID dispatched to enrolled agent" \
   || fail "approved mutating job $MUT_JOB_ID absent from agent jobs"
 
+echo "[e2e] agent result and signed audit upload are available from ingest"
+DISPATCH_TOKEN=$(cat "$LAB/ingest/dispatch-token")
+for i in $(seq 1 30); do
+  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  if printf '%s' "$RESULTS" | jq -e --arg id "$MUT_JOB_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1; then
+    pass "agent result recorded for mutating job $MUT_JOB_ID"
+    break
+  fi
+  sleep 1
+done
+printf '%s' "$RESULTS" | jq -e --arg id "$MUT_JOB_ID" 'any(.[]; .job_id == $id)' >/dev/null \
+  || fail "agent result missing for mutating job $MUT_JOB_ID"
+
+for i in $(seq 1 30); do
+  AUDIT=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    -H "x-agent-id: $ENROLL_AGENT_ID" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/audit")
+  if printf '%s' "$AUDIT" | jq -e 'length > 0' >/dev/null 2>&1; then
+    pass "ingest verified signed audit entries for $ENROLL_AGENT_ID"
+    break
+  fi
+  sleep 1
+done
+printf '%s' "$AUDIT" | jq -e 'length > 0' >/dev/null \
+  || fail "no verified audit entries stored for $ENROLL_AGENT_ID"
+
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="
