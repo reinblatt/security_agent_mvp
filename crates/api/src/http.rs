@@ -47,15 +47,38 @@ pub struct OidcConfig {
     pub issuer: String,
     pub audience: String,
     pub jwks: Arc<RwLock<JwkSet>>,
+    pub require_tenant_memberships: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct OidcClaims {
     preferred_username: String,
     tenant: String,
+    tenants: Option<Vec<String>>,
     kind: Option<String>,
     #[serde(rename = "exp")]
     _exp: u64,
+}
+
+fn oidc_tenant_authorized(
+    claims: &OidcClaims,
+    tenant: &str,
+    require_tenant_memberships: bool,
+) -> bool {
+    if claims.tenant != tenant {
+        return false;
+    }
+    if !require_tenant_memberships {
+        return true;
+    }
+    claims
+        .tenants
+        .as_ref()
+        .is_some_and(|memberships| {
+            memberships
+                .iter()
+                .any(|membership| !membership.is_empty() && membership == tenant)
+        })
 }
 
 impl ApiKeyRegistry {
@@ -483,7 +506,7 @@ fn authenticated_context(
             .map_err(|_| HttpError::Unauthorized)?
             .claims;
         let tenant = header_tenant(headers)?;
-        if claims.tenant != tenant {
+        if !oidc_tenant_authorized(&claims, &tenant, oidc.require_tenant_memberships) {
             return Err(HttpError::Unauthorized);
         }
         let principal_id = claims.preferred_username;
@@ -845,6 +868,35 @@ mod tests {
     use proto::{Action, PrincipalKind};
     use serde_json::json;
     use tower::ServiceExt;
+
+    fn oidc_claims(tenant: &str, tenants: Option<Vec<String>>) -> OidcClaims {
+        OidcClaims {
+            preferred_username: "alice".into(),
+            tenant: tenant.into(),
+            tenants,
+            kind: Some("human".into()),
+            _exp: 0,
+        }
+    }
+
+    #[test]
+    fn oidc_tenant_memberships_are_authoritative_when_required() {
+        let claims = oidc_claims("tenant-a", Some(vec!["tenant-a".into(), "tenant-b".into()]));
+        assert!(oidc_tenant_authorized(&claims, "tenant-a", true));
+        assert!(!oidc_tenant_authorized(&claims, "tenant-b", true));
+
+        let no_memberships = oidc_claims("tenant-a", None);
+        assert!(!oidc_tenant_authorized(
+            &no_memberships,
+            "tenant-a",
+            true
+        ));
+        assert!(oidc_tenant_authorized(
+            &no_memberships,
+            "tenant-a",
+            false
+        ));
+    }
 
     async fn state(signer_url: &str) -> ApiState {
         let svc = ApiService::new("https://console.example", 1, 1);

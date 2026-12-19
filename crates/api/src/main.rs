@@ -84,6 +84,9 @@ async fn main() -> ExitCode {
                             issuer,
                             audience,
                             jwks,
+                            require_tenant_memberships: arg("OIDC_REQUIRE_TENANT_MEMBERSHIP")
+                                .as_deref()
+                                == Some("true"),
                         })
                     }
                     Err(e) => {

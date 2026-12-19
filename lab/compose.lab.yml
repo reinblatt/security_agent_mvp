@@ -88,6 +88,7 @@ services:
       OIDC_AUDIENCE: "lab-api"
       OIDC_JWKS_URL: "http://jwks/jwks.json"
       OIDC_JWKS_REFRESH_SECS: "2"
+      OIDC_REQUIRE_TENANT_MEMBERSHIP: "true"
     networks: [mgmt]
 
   ingest:

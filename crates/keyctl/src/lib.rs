@@ -577,7 +577,7 @@ fn oidc_jwk(sk: &SigningKey, kid: &str) -> serde_json::Value {
 }
 
 /// Mint an ES256 JWT. Claims mirror what `api`'s OIDC verifier requires:
-/// `iss`, `aud`, `preferred_username`, `tenant`, optional `kind`
+/// `iss`, `aud`, `preferred_username`, `tenant`, `tenants`, optional `kind`
 /// (`human`|`ai_agent`|`system`, default `ai_agent`), `iat`/`exp`.
 #[allow(clippy::too_many_arguments)]
 pub fn oidc_mint(
@@ -599,6 +599,7 @@ pub fn oidc_mint(
         "sub": preferred_username,
         "preferred_username": preferred_username,
         "tenant": tenant,
+        "tenants": [tenant],
         "kind": kind.unwrap_or("ai_agent"),
         "iat": now,
         "exp": now + ttl_secs,
@@ -956,6 +957,7 @@ mod tests {
         .unwrap();
         assert_eq!(payload["preferred_username"], "alice");
         assert_eq!(payload["tenant"], "tenant-a");
+        assert_eq!(payload["tenants"], serde_json::json!(["tenant-a"]));
         assert_eq!(payload["kind"], "human");
 
         // The JWS signature is raw r||s and verifies over the signing input.
