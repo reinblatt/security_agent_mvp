@@ -71,13 +71,18 @@ test counts.
   - [x] API-key and lab identity modes
   - [x] Generic OIDC/JWT validation and live RS256/JWKS smoke
   - [ ] SSO/OIDC production integration and tenant membership authority
-  - [~] JWKS refresh/rekey support
+  - [x] JWKS refresh/rekey support
     - [x] Periodic startup-configured JWKS refresh (`OIDC_JWKS_REFRESH_SECS`)
       via `api::jwks::spawn_jwks_refresh`; failed fetches retain the old key
       set (`jwks::tests::*`)
     - [x] Refresh update failure is explicit when the shared JWKS lock is
       poisoned (unit-tested by `jwks::tests::successful_refresh_reports_poisoned_lock`)
-    - [ ] Refresh/rekey live acceptance
+    - [x] Refresh/rekey live acceptance: `api-oidc` lab service (OIDC mode,
+      MemoryStore) + `jwks` nginx serving a rekeyable `oidcstate` volume;
+      `keyctl oidc-keygen`/`oidc-mint` produce real ES256 keys/JWKS/JWTs.
+      lab-e2e proves missing/unknown-key/unknown-kid/tenant-mismatch → 401,
+      valid JWT → 200, live rekey adoption, old-token rejection, and
+      failed-refresh retention
   - [x] Internal signer API mTLS end-to-end compose acceptance: lab-init
     issues a signer server cert + API client cert from the lab CA; signer
     runs TLS 1.3 with required client auth; API uses `SIGNER_TLS_*`; lab-e2e

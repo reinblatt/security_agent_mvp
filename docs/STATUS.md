@@ -132,7 +132,12 @@ a feature is only listed as done when an automated test exercises it.
   rp_id/origin, and emits a spec-exact `Approval` (authenticator_data +
   clientDataJSON + signature over `authData || SHA-256(clientData)`) so VM
   acceptance can exercise mutating-job approvals without a hardware token.
-- Tests: 3.
+- `oidc-keygen`/`oidc-mint`: lab OIDC fixture — generates P-256 keys, public
+  JWKs for JWKS documents, and mints ES256 JWTs with the exact claims the API
+  verifier requires (iss/aud/preferred_username/tenant/kind/iat/exp). Used by
+  the `api-oidc` + `jwks` lab services for live JWKS refresh/rekey acceptance;
+  not for production identity.
+- Tests: 4.
 
 ### `test-runner` — §15 acceptance suite (lab-independent subset)
 22 integration tests covering: unsigned / unknown-key / stripped-ML-DSA →
@@ -300,8 +305,15 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
 - Generic OIDC/JWT identity was exercised against a local RS256 issuer and JWKS:
   the matching issuer/audience/tenant token reached job lookup (404 for missing
   job), while a mismatched tenant claim was rejected with 401. The startup JWKS
-  cache now refreshes periodically (`OIDC_JWKS_REFRESH_SECS`, default 300s);
-  live rekey/failure-retention acceptance remains.
+  cache now refreshes periodically (`OIDC_JWKS_REFRESH_SECS`, default 300s).
+- **JWKS refresh/rekey live acceptance (bounded lab):** a dedicated `api-oidc`
+  service runs the API in OIDC mode against a `jwks` nginx serving a rekeyable
+  `oidcstate` volume (`OIDC_JWKS_REFRESH_SECS=2`). `keyctl oidc-keygen`/
+  `oidc-mint` mint real ES256 JWTs. lab-e2e proves: missing bearer → 401,
+  valid JWT → 200 on `/api/jobs`, unknown signing key / unknown `kid` /
+  tenant-claim mismatch → 401, live rekey adoption within the refresh
+  interval, pre-rekey token rejection, and failed-refresh retention of the
+  last good key set.
 - The API↔signer mTLS path is now the permanent lab topology: `lab-init`
   issues a signer server cert (SAN `signer`) and an API client cert from the
   lab CA; the signer serves TLS 1.3 with required client auth and the API
