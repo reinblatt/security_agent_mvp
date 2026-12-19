@@ -24,7 +24,7 @@
 //! self-replacement plus a restart/health-check cycle, tracked separately.
 
 use crate::fetch::ArtifactFetcher;
-use crate::updates::{WasmtimeExecutor, DEFAULT_MODULE_FUEL};
+use crate::updates::{WasmtimeExecutor, WasmExecutor, DEFAULT_MODULE_FUEL};
 use proto::{ModuleStatus, ModuleReport};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -87,7 +87,7 @@ impl ModuleUpdater {
     ) -> Result<Vec<ModuleStatus>, String> {
         let bytes = self
             .fetcher
-            .get_bytes(tls, &self.targets_url)
+            .get_bytes(tls.clone(), &self.targets_url)
             .await
             .map_err(|e| format!("targets fetch: {e}"))?;
         let signed: SignedMetadata = serde_json::from_slice(&bytes)
