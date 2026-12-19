@@ -21,7 +21,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain (stable + nightly)
-        run: rustup update stable && rustup install nightly
+        run: |
+          rustup update stable
+          rustup install nightly
+          rustup target add wasm32-unknown-unknown --toolchain stable
+
+      - name: Build console WASM
+        run: |
+          cargo build --release -p console --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/console.wasm crates/console/console.wasm
 
       - name: Cache cargo
         uses: actions/cache@v4

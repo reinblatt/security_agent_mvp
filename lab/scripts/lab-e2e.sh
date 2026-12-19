@@ -46,9 +46,11 @@ else
 fi
 
 echo "[e2e] TLS: enroll endpoint serves TLS with our CA"
-openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -verify_return_error < /dev/null 2>&1 | grep -q "Verify return code: 0" \
-  && pass "enroll endpoint TLS verified by private CA" \
-  || fail "enroll endpoint not verified by private CA"
+if openssl s_client -connect "${INGEST_HOST}:${ENROLL_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -verify_return_error < /dev/null >/dev/null 2>&1; then
+  pass "enroll endpoint TLS verified by private CA"
+else
+  fail "enroll endpoint not verified by private CA"
+fi
 
 echo "[e2e] mTLS: server must require client cert"
 HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -quiet 2>/dev/null || true)
