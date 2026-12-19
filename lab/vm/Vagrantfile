@@ -12,6 +12,7 @@ Vagrant.configure("2") do |config|
     config.vm.define name do |vm|
       vm.vm.box = box
       vm.vm.hostname = name
+      vm.vm.network "forwarded_port", guest: 22, host: 2202, id: "ssh" if name == "ubuntu2404"
       vm.vm.provider "virtualbox" do |vb|
         vb.memory = 2048
         vb.cpus = 2
