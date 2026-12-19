@@ -124,11 +124,15 @@ services:
       - "0.0.0.0:9443:9443"
       - "0.0.0.0:9444:9444"
 
+  # Artifact mirror (§11 Phase 7): serves the signed targets.json plus the
+  # hash-pinned release artifacts that `keyctl publish-target` writes into
+  # the shared targetsstate volume. Plain http is acceptable — every artifact
+  # is verified against the sha256/length pin inside the signed metadata.
   mirror:
     image: nginx:alpine
     networks: [agents]
     volumes:
-      - ./mirror:/usr/share/nginx/html:ro
+      - targetsstate:/usr/share/nginx/html:ro
 
   # Serves the OIDC JWKS document to api-oidc. The volume holds only the
   # public JWK set; RSA signing keys stay in labstate (never web-served).
@@ -180,7 +184,9 @@ services:
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
           --poll-secs 2 \
-          --inventory-secs 30
+          --inventory-secs 30 \
+          --targets-url http://mirror/targets.json \
+          --update-secs 3
 
   # Agent that performs real §8 first-boot enrollment at container start:
   # `agent enroll` (token + CSR -> issued cert on the writable volume), then
@@ -229,7 +235,9 @@ services:
           --tls-key /var/lib/safe-endpoint/client.key \
           --pin-file /lab/pki/server-pin.hex \
           --poll-secs 2 \
-          --inventory-secs 30
+          --inventory-secs 30 \
+          --targets-url http://mirror/targets.json \
+          --update-secs 3
 
   agent-ubuntu-prod:
     image: safe-endpoint-agent-ubuntu:local
@@ -340,7 +348,11 @@ services:
     volumes:
       - labstate:/lab
       - enrollstate:/enrollstate:ro
+      - agentstate:/agentstate:ro
       - oidcstate:/oidcstate
+      # Publish/revoke targets for the canary acceptance section; module
+      # signer key is read from /lab/trust (labstate, mounted above).
+      - targetsstate:/targets
     networks: [agents, mgmt]
 
 volumes:
@@ -348,6 +360,7 @@ volumes:
   agentstate:
   enrollstate:
   oidcstate:
+  targetsstate:
 
 networks:
   mgmt:

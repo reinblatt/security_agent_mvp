@@ -19,7 +19,7 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl sign-metadata --key <seed.json> --role <role> --in <payload.json> --out <signed.json>");
     eprintln!("  keyctl approver-add --set <approvers.signed.json> --key <approver-set.json> --attestation <attestation.cbor|json> --approver-id <id> --actions <csv> --envs <csv> --role <role> --out <signed.json>");
     eprintln!("  keyctl forge-approval --key <approver-seed.json> --set <approvers.signed.json> --approver-id <id> --job <jobbody.json> --out <approval.json>");
-    eprintln!("  keyctl publish-target --key <module-signer.json> [--existing <targets.signed.json>] --artifact <file> --kind agent|module --name <n> --version <v> [--ring canary|staged|stable] [--repository-base <url>] [--expires-at <unix>] --out-dir <mirror-dir>");
+    eprintln!("  keyctl publish-target --key <module-signer.json> [--existing <targets.signed.json>] --artifact <file> --kind agent|module --name <n> --version <v> [--ring canary|staged|stable] [--repository-base <url>] [--expires-at <unix>] [--canary-permille <n>] [--staged-permille <n>] --out-dir <mirror-dir>");
     eprintln!("  keyctl publish-target --key <module-signer.json> --existing <targets.signed.json> --kind <k> --name <n> --version <v> --revoke --out-dir <mirror-dir>");
     eprintln!("  keyctl oidc-keygen --key <ec.pem> --kid <kid>   (prints public JWK)");
     eprintln!("  keyctl oidc-mint --key <ec.pem> --kid <kid> --iss <iss> --aud <aud> --user <u> --tenant <t> [--kind human|ai_agent|system] [--ttl-secs N]");
@@ -205,6 +205,23 @@ fn main() -> ExitCode {
                 return usage();
             }
             let expires_at = arg_value(&args, "--expires-at").and_then(|s| s.parse().ok());
+            let permille = |flag: &str| -> Result<Option<u16>, ExitCode> {
+                match arg_value(&args, flag) {
+                    None => Ok(None),
+                    Some(s) => s
+                        .parse::<u16>()
+                        .map(Some)
+                        .map_err(|_| {
+                            eprintln!("{flag} must be a per-mille integer 0-1000");
+                            ExitCode::from(2)
+                        }),
+                }
+            };
+            let (Ok(canary_permille), Ok(staged_permille)) =
+                (permille("--canary-permille"), permille("--staged-permille"))
+            else {
+                return ExitCode::from(2);
+            };
             match keyctl::publish_target(
                 Path::new(&key),
                 arg_value(&args, "--existing").as_deref().map(Path::new),
@@ -219,6 +236,8 @@ fn main() -> ExitCode {
                 revoke,
                 arg_value(&args, "--repository-base").as_deref(),
                 expires_at,
+                canary_permille,
+                staged_permille,
                 Path::new(&out_dir),
             ) {
                 Ok(outcome) => {
