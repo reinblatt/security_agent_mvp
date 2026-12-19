@@ -170,8 +170,27 @@ echo "[e2e] API health + MCP tools reachable on mgmt network"
 curl -fsS "$API_URL/healthz" >/dev/null && pass "api /healthz ok" || fail "api /healthz failed"
 curl -fsS "$API_URL/mcp/tools" | jq -e 'length > 0' >/dev/null && pass "api /mcp/tools returns tools" || fail "api /mcp/tools failed"
 
-echo "[e2e] signer health reachable on mgmt network"
-curl -fsS "http://signer:8081/healthz" >/dev/null && pass "signer /healthz ok" || fail "signer /healthz failed"
+echo "[e2e] signer health reachable on mgmt network (mTLS, TLS 1.3)"
+# The signer only listens with TLS + required client auth; plaintext must fail.
+set +e
+curl -fsS --connect-timeout 5 --noproxy '*' -o /dev/null "http://signer:8081/healthz" >/dev/null 2>&1
+PLAIN_RC=$?
+set -e
+[ $PLAIN_RC -ne 0 ] && pass "signer refuses plaintext HTTP" || fail "signer answered plaintext HTTP"
+curl -fsS --cacert "$LAB/pki/ca.pem" --cert "$LAB/pki/api-client.pem" --key "$LAB/pki/api-client.key" \
+  "https://signer:8081/healthz" >/dev/null \
+  && pass "signer /healthz ok over mTLS" || fail "signer /healthz failed over mTLS"
+# No client cert -> handshake must fail; wrong CA -> verification must fail.
+set +e
+curl -fsS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -o /dev/null \
+  "https://signer:8081/healthz" >/dev/null 2>&1
+NO_CERT_RC=$?
+curl -fsS --cacert "$TMP/bad.pem" --cert "$LAB/pki/api-client.pem" --key "$LAB/pki/api-client.key" \
+  --connect-timeout 5 --noproxy '*' -o /dev/null "https://signer:8081/healthz" >/dev/null 2>&1
+BAD_CA_RC=$?
+set -e
+[ $NO_CERT_RC -ne 0 ] && pass "signer rejects request without client cert" || fail "signer accepted no-client-cert request"
+[ $BAD_CA_RC -ne 0 ] && pass "signer rejects wrong-CA client" || fail "signer accepted wrong-CA client"
 
 echo "[e2e] API read-only proposal dispatches a signed envelope to ingest"
 PROPOSE=$(curl -fsS \
@@ -259,8 +278,10 @@ COMP_PROPOSE=$(curl -fsS \
 COMP_JOB_ID=$(printf '%s' "$COMP_PROPOSE" | jq -r '.job_id')
 curl -fsS "$API_URL/jobs/${COMP_JOB_ID}/challenge?tenant_id=tenant-a&env=prod" > "$TMP/comp-challenge.json"
 jq '{body:.job_body, approvals:[]}' "$TMP/comp-challenge.json" > "$TMP/comp-sign-request.json"
-curl -fsS -H "content-type: application/json" --data-binary @"$TMP/comp-sign-request.json" \
-  "http://signer:8081/sign" > "$TMP/comp-envelope.json"
+curl -fsS --cacert "$LAB/pki/ca.pem" \
+  --cert "$LAB/pki/api-client.pem" --key "$LAB/pki/api-client.key" \
+  -H "content-type: application/json" --data-binary @"$TMP/comp-sign-request.json" \
+  "https://signer:8081/sign" > "$TMP/comp-envelope.json"
 jq -n --arg agent "$ENROLL_AGENT_ID" --slurpfile envelope "$TMP/comp-envelope.json" \
   '{agent_id:$agent,envelope:$envelope[0]}' > "$TMP/comp-dispatch.json"
 curl -fsS --cacert "$LAB/pki/ca.pem" \

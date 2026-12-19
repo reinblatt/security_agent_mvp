@@ -49,6 +49,31 @@ openssl x509 -in server.pem -pubkey -noout \
   | openssl dgst -sha256 -binary \
   | od -An -tx1 | tr -d ' \n' > server-pin.hex
 
+# Signer mTLS pair (§4 separation): the signer serves TLS 1.3 with required
+# client auth; the API is the only client. Both certs chain to the lab CA.
+cat > "$OUT/pki/signer-server.ext" <<EOF
+subjectAltName=DNS:signer,DNS:localhost
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -keyout "$OUT/pki/signer-server.key" -out "$OUT/pki/signer-server.csr" \
+  -nodes -subj "/CN=signer" >/dev/null 2>&1
+openssl x509 -req -in "$OUT/pki/signer-server.csr" -CA ca.pem -CAkey ca.key \
+  -CAcreateserial -out "$OUT/pki/signer-server.pem" -days 30 -sha256 \
+  -extfile "$OUT/pki/signer-server.ext" >/dev/null 2>&1
+
+cat > "$OUT/pki/api-client.ext" <<EOF
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -keyout "$OUT/pki/api-client.key" -out "$OUT/pki/api-client.csr" \
+  -nodes -subj "/CN=api" >/dev/null 2>&1
+openssl x509 -req -in "$OUT/pki/api-client.csr" -CA ca.pem -CAkey ca.key \
+  -CAcreateserial -out "$OUT/pki/api-client.pem" -days 30 -sha256 \
+  -extfile "$OUT/pki/api-client.ext" >/dev/null 2>&1
+
 echo "[lab-init] generating agent identity + client cert..."
 # Agent identity key (hybrid) - agent derives its own ID from this key.
 keyctl keygen --out "$OUT/agent/identity.json" >/dev/null

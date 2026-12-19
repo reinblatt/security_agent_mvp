@@ -28,7 +28,7 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    command: ["/usr/local/bin/signer", "serve", "--key", "/lab/trust/keys/job-signer.json", "--addr", "0.0.0.0:8081"]
+    command: ["/usr/local/bin/signer", "serve", "--key", "/lab/trust/keys/job-signer.json", "--addr", "0.0.0.0:8081", "--tls-cert", "/lab/pki/signer-server.pem", "--tls-key", "/lab/pki/signer-server.key", "--client-ca", "/lab/pki/ca.pem"]
     volumes:
       - labstate:/lab:ro
     networks: [mgmt]
@@ -46,7 +46,11 @@ services:
     command: ["/usr/local/bin/api"]
     environment:
       BIND_ADDR: "0.0.0.0:8080"
-      SIGNER_URL: "http://signer:8081"
+      SIGNER_URL: "https://signer:8081"
+      # mTLS to the signer: private-CA trust + API client cert (§4).
+      SIGNER_TLS_CA: "/lab/pki/ca.pem"
+      SIGNER_TLS_CERT: "/lab/pki/api-client.pem"
+      SIGNER_TLS_KEY: "/lab/pki/api-client.key"
       CONSOLE_BASE_URL: "http://localhost:8080"
       LAB_AUTH: "true"
       ROOT_PATH: "/lab/trust/root.json"
