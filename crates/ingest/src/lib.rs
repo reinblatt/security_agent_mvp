@@ -317,15 +317,16 @@ impl IngestService {
                 status.name.clone(),
                 status.version.clone(),
             );
-            let stat = self.module_stats.entry(key).or_insert_with(|| {
-                proto::ModuleStat {
+            let stat = self
+                .module_stats
+                .entry(key)
+                .or_insert_with(|| proto::ModuleStat {
                     agent_id: agent_id.to_string(),
                     name: status.name.clone(),
                     version: status.version.clone(),
                     total: 0,
                     failures: 0,
-                }
-            });
+                });
             stat.total += 1;
             if status.outcome == "failed" {
                 stat.failures += 1;

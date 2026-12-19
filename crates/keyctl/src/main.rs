@@ -208,13 +208,10 @@ fn main() -> ExitCode {
             let permille = |flag: &str| -> Result<Option<u16>, ExitCode> {
                 match arg_value(&args, flag) {
                     None => Ok(None),
-                    Some(s) => s
-                        .parse::<u16>()
-                        .map(Some)
-                        .map_err(|_| {
-                            eprintln!("{flag} must be a per-mille integer 0-1000");
-                            ExitCode::from(2)
-                        }),
+                    Some(s) => s.parse::<u16>().map(Some).map_err(|_| {
+                        eprintln!("{flag} must be a per-mille integer 0-1000");
+                        ExitCode::from(2)
+                    }),
                 }
             };
             let (Ok(canary_permille), Ok(staged_permille)) =

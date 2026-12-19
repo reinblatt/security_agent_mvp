@@ -24,29 +24,20 @@
 //! self-replacement plus a restart/health-check cycle, tracked separately.
 
 use crate::fetch::ArtifactFetcher;
-use crate::updates::{WasmtimeExecutor, WasmExecutor, DEFAULT_MODULE_FUEL};
-use proto::{ModuleStatus, ModuleReport};
+use crate::updates::{WasmExecutor, WasmtimeExecutor, DEFAULT_MODULE_FUEL};
+use proto::{ModuleReport, ModuleStatus};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use trust::{RolloutDecision, SignedMetadata, TargetKind, TargetRelease, TargetsMetadata, Trust};
 
 /// Per-module rollout state persisted under `{state_dir}/modules/`.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct ModuleState {
     /// Currently adopted version (`""` = never adopted).
     current: String,
     /// Version adopted before `current` (rollback target).
     previous: String,
-}
-
-impl Default for ModuleState {
-    fn default() -> Self {
-        Self {
-            current: String::new(),
-            previous: String::new(),
-        }
-    }
 }
 
 pub struct ModuleUpdater {
@@ -90,14 +81,15 @@ impl ModuleUpdater {
             .get_bytes(tls.clone(), &self.targets_url)
             .await
             .map_err(|e| format!("targets fetch: {e}"))?;
-        let signed: SignedMetadata = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("targets parse: {e}"))?;
+        let signed: SignedMetadata =
+            serde_json::from_slice(&bytes).map_err(|e| format!("targets parse: {e}"))?;
         let meta = self
             .trust
             .targets_metadata(&signed)
             .map_err(|e| format!("targets verify: {e}"))?;
         let now = now_unix();
-        meta.validate(now).map_err(|e| format!("targets validate: {e}"))?;
+        meta.validate(now)
+            .map_err(|e| format!("targets validate: {e}"))?;
 
         // Every distinct module name published becomes a managed module.
         let names: BTreeSet<String> = meta
@@ -230,7 +222,7 @@ impl ModuleUpdater {
     }
 
     fn load_state(&self, name: &str) -> ModuleState {
-        std::fs::read(&self.state_path(name))
+        std::fs::read(self.state_path(name))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
@@ -240,7 +232,10 @@ impl ModuleUpdater {
         std::fs::create_dir_all(&self.modules_dir)?;
         let path = self.state_path(name);
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(state).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(state).map_err(std::io::Error::other)?,
+        )?;
         std::fs::rename(&tmp, &path)
     }
 }

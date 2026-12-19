@@ -13,8 +13,8 @@ pub mod fetch;
 pub mod identity;
 pub mod seen;
 pub mod transport;
-pub mod updates;
 pub mod updater;
+pub mod updates;
 
 pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
