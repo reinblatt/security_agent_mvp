@@ -20,14 +20,14 @@ if ($dockerMemBytes -lt $minimumMemBytes) {
 }
 
 Write-Host "[lab] building minimal docker lab image from $root"
-docker compose -f $compose build init
+docker compose -f $compose build init agent-ubuntu-staging
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($BuildOnly) {
     exit 0
 }
 
 Write-Host "[lab] starting bounded core lab (db, init, ingest, signer, api, enroll agent)"
-docker compose -f $compose up -d db init ingest signer api api-oidc jwks agent-enroll mirror
+docker compose -f $compose up -d db init ingest signer api api-oidc jwks agent-enroll agent-ubuntu-staging mirror
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[lab] running end-to-end test runner"

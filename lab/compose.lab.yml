@@ -335,6 +335,8 @@ services:
         condition: service_healthy
       agent-enroll:
         condition: service_started
+      agent-ubuntu-staging:
+        condition: service_started
       api-oidc:
         condition: service_started
       jwks:

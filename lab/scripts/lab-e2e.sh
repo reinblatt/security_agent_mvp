@@ -395,5 +395,151 @@ HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n
 echo "$HTTP" | grep -q '"jobs"' && pass "renewed agent cert accepted over mTLS" \
   || { echo "$HTTP"; fail "renewed agent cert rejected by mtls endpoint"; }
 
+echo "[e2e] canary rollout: bad module build halted at canary ring, then rollback"
+# §11 Phase 7 live acceptance. Two daemons run in the lab: the pre-enrolled
+# bootstrap agent (agentstate volume) and the freshly enrolled agent
+# (enrollstate). Their rollout rings are deterministic functions of
+# agent_id, so we compute each bucket and shape the signed rollout plan to
+# put exactly one agent in the canary ring (equal buckets -> both canary,
+# stable-ring assertions skipped).
+BOOT_AGENT_ID=$(cat "$LAB/agent/agent-id")
+BOOT_STATE=/agentstate
+bucket_of() { printf '%s' "$1" | sha256sum | cut -c1-4; }
+B_BOOT=$((16#$(bucket_of "$BOOT_AGENT_ID") % 1000))
+B_ENROLL=$((16#$(bucket_of "$ENROLL_AGENT_ID") % 1000))
+CANARY_STATES=""; STABLE_STATES=""; CANARY_ID=""; STABLE_ID=""
+if [ "$B_BOOT" -eq "$B_ENROLL" ]; then
+  CANARY_PERM=1000; STAGED_PERM=1000
+  CANARY_STATES="$BOOT_STATE $ENROLL_STATE"; CANARY_ID="$BOOT_AGENT_ID $ENROLL_AGENT_ID"
+else
+  LO=$(( B_BOOT < B_ENROLL ? B_BOOT : B_ENROLL ))
+  HI=$(( B_BOOT < B_ENROLL ? B_ENROLL : B_BOOT ))
+  CANARY_PERM=$((LO + 1)); STAGED_PERM=$HI
+  if [ "$B_BOOT" -lt "$B_ENROLL" ]; then
+    CANARY_STATES=$BOOT_STATE; STABLE_STATES=$ENROLL_STATE
+    CANARY_ID=$BOOT_AGENT_ID; STABLE_ID=$ENROLL_AGENT_ID
+  else
+    CANARY_STATES=$ENROLL_STATE; STABLE_STATES=$BOOT_STATE
+    CANARY_ID=$ENROLL_AGENT_ID; STABLE_ID=$BOOT_AGENT_ID
+  fi
+fi
+pass "rollout plan shaped: canary_permille=$CANARY_PERM staged_permille=$STAGED_PERM (canary: $CANARY_ID${STABLE_ID:+, stable: $STABLE_ID})"
+
+MS_KEY=/lab/trust/keys/module-signer.json
+cat > "$TMP/good.wat" <<'EOF'
+(module (func (export "run") nop))
+EOF
+cat > "$TMP/bad.wat" <<'EOF'
+(module (func (export "run") unreachable))
+EOF
+
+# v1.0.0 stable ring: every agent adopts it (fetch + pin verify + sandbox
+# health check must all pass before the version is recorded).
+keyctl publish-target --key "$MS_KEY" --artifact "$TMP/good.wat" \
+  --kind module --name labmod --version 1.0.0 --ring stable \
+  --repository-base http://mirror \
+  --canary-permille "$CANARY_PERM" --staged-permille "$STAGED_PERM" \
+  --out-dir /targets >/dev/null
+mod_current() { jq -r '.current // empty' "$1/modules/labmod.json" 2>/dev/null; }
+for d in $CANARY_STATES $STABLE_STATES; do
+  ok=0
+  for i in $(seq 1 90); do
+    [ "$(mod_current "$d")" = "1.0.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "agent at $d did not adopt module labmod 1.0.0"
+done
+pass "all agents adopted labmod 1.0.0 via signed targets + mirror fetch"
+
+# v2.0.0 canary ring, bad build: compiles and passes the sha256 pin but its
+# `run` export traps — the sandbox health check must refuse adoption.
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --artifact "$TMP/bad.wat" --kind module --name labmod --version 2.0.0 \
+  --ring canary --out-dir /targets >/dev/null
+
+stats_for() { # agent_id version -> "total failures"
+  curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/module-stats" \
+  | jq -r --arg a "$1" --arg v "$2" \
+    '[.[] | select(.agent_id==$a and .name=="labmod" and .version==$v)] | .[0] | if . == null then "0 0" else "\(.total) \(.failures)" end'
+}
+for aid in $CANARY_ID; do
+  ok=0
+  for i in $(seq 1 60); do
+    read -r _ FAIL <<< "$(stats_for "$aid" 2.0.0)"
+    [ "${FAIL:-0}" -ge 3 ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "canary agent $aid did not report labmod 2.0.0 health-check failures"
+done
+pass "canary agent(s) report labmod 2.0.0 sandbox health-check failures"
+for d in $CANARY_STATES; do
+  [ "$(mod_current "$d")" = "1.0.0" ] \
+    || fail "bad build was adopted at $d (current=$(mod_current "$d"))"
+done
+pass "bad build never adopted — canary agents stayed on 1.0.0"
+if [ -n "$STABLE_STATES" ]; then
+  read -r ST_TOT ST_FAIL <<< "$(stats_for "$STABLE_ID" 2.0.0)"
+  [ "$ST_TOT" = "0" ] && [ "$ST_FAIL" = "0" ] \
+    || fail "stable-ring agent evaluated the canary build (stats=$ST_TOT/$ST_FAIL)"
+  pass "stable-ring agent never received the canary build"
+fi
+
+# Canary halt: the observed error rate crosses the plan's halt threshold
+# (default 20 per-mille); the operator response is a signed revocation.
+read -r TOT FAIL <<< "$(stats_for "$(echo "$CANARY_ID" | cut -d' ' -f1)" 2.0.0)"
+RATE=$(( FAIL * 1000 / TOT ))
+[ "$RATE" -ge 20 ] \
+  && pass "canary error rate ${RATE} per-mille >= halt threshold 20 — halting" \
+  || fail "canary error rate ${RATE} per-mille below halt threshold"
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --kind module --name labmod --version 2.0.0 --ring canary --revoke \
+  --out-dir /targets >/dev/null
+read -r _ F0 <<< "$(stats_for "$(echo "$CANARY_ID" | cut -d' ' -f1)" 2.0.0)"
+sleep 10
+read -r _ F1 <<< "$(stats_for "$(echo "$CANARY_ID" | cut -d' ' -f1)" 2.0.0)"
+[ "$((F1 - F0))" -le 1 ] \
+  && pass "revoked canary build no longer evaluated (failures frozen at $F1)" \
+  || fail "agent still evaluating revoked build (failures $F0 -> $F1)"
+for d in $CANARY_STATES $STABLE_STATES; do
+  [ "$(mod_current "$d")" = "1.0.0" ] || fail "module drifted at $d after halt"
+done
+
+# Good canary build v3.0.0: canary agents adopt it (previous=1.0.0 recorded
+# for rollback); stable agents still cannot see it.
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --artifact "$TMP/good.wat" --kind module --name labmod --version 3.0.0 \
+  --ring canary --out-dir /targets >/dev/null
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 90); do
+    [ "$(mod_current "$d")" = "3.0.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "canary agent at $d did not adopt labmod 3.0.0"
+done
+pass "canary agent(s) adopted good build labmod 3.0.0"
+for d in $STABLE_STATES; do
+  [ "$(mod_current "$d")" = "1.0.0" ] \
+    || fail "stable-ring agent adopted canary build at $d"
+done
+[ -n "$STABLE_STATES" ] && pass "stable-ring agent still on 1.0.0"
+
+# Fleet kill switch: revoke the running canary version -> agents roll back
+# to the recorded previous known-good release.
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --kind module --name labmod --version 3.0.0 --ring canary --revoke \
+  --out-dir /targets >/dev/null
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 90); do
+    [ "$(mod_current "$d")" = "1.0.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "agent at $d did not roll back from revoked 3.0.0"
+done
+pass "revoked running version triggered rollback to labmod 1.0.0"
+
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="
