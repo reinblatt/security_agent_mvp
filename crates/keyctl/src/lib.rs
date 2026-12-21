@@ -73,6 +73,53 @@ fn set_dir_mode(path: &Path) -> Result<(), KeyctlError> {
     Ok(())
 }
 
+/// Write mirror-published content (targets.json + release artifacts) with
+/// world-readable permissions. These files are served to agents by the
+/// artifact mirror; integrity comes from the signed sha256/length pins, not
+/// filesystem permissions, so 0600 would only break the web server.
+fn write_public(path: &Path, data: &[u8]) -> Result<(), KeyctlError> {
+    use std::io::Write;
+    #[cfg(unix)]
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data)?;
+    Ok(())
+}
+
+/// Ensure every directory between `root` (inclusive) and `file`'s parent is
+/// traversable by the mirror's web-server user. Only dirs at or below `root`
+/// are touched — never ancestors above the mirror root.
+fn set_public_dir_modes(root: &Path, file: &Path) -> Result<(), KeyctlError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut dir = file.parent();
+        while let Some(d) = dir {
+            if !d.starts_with(root) {
+                break;
+            }
+            if d.is_dir() {
+                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755))?;
+            }
+            if d == root {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    let _ = (root, file);
+    Ok(())
+}
+
 fn load_key(path: &Path) -> Result<HybridSecretKey, KeyctlError> {
     FileKeyStore::new(path)
         .load_or_create()
@@ -411,7 +458,8 @@ pub fn publish_target(
             .join(name)
             .join(version);
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        write_private(&dest, &bytes)?;
+        write_public(&dest, &bytes)?;
+        set_public_dir_modes(out_dir, &dest)?;
         release
     };
 
@@ -422,7 +470,10 @@ pub fn publish_target(
         .sign(&[key])
         .map_err(|e| KeyctlError::Trust(e.to_string()))?;
     let targets_json = out_dir.join("targets.json");
-    write_json(&targets_json, &signed)?;
+    std::fs::create_dir_all(out_dir)?;
+    let data = serde_json::to_vec_pretty(&signed).map_err(|e| KeyctlError::Serde(e.to_string()))?;
+    write_public(&targets_json, &data)?;
+    set_public_dir_modes(out_dir, &targets_json)?;
     Ok(PublishOutcome {
         targets_json,
         artifact_path: (!revoke).then(|| {

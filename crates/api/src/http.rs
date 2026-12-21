@@ -71,14 +71,11 @@ fn oidc_tenant_authorized(
     if !require_tenant_memberships {
         return true;
     }
-    claims
-        .tenants
-        .as_ref()
-        .is_some_and(|memberships| {
-            memberships
-                .iter()
-                .any(|membership| !membership.is_empty() && membership == tenant)
-        })
+    claims.tenants.as_ref().is_some_and(|memberships| {
+        memberships
+            .iter()
+            .any(|membership| !membership.is_empty() && membership == tenant)
+    })
 }
 
 impl ApiKeyRegistry {
@@ -886,16 +883,8 @@ mod tests {
         assert!(!oidc_tenant_authorized(&claims, "tenant-b", true));
 
         let no_memberships = oidc_claims("tenant-a", None);
-        assert!(!oidc_tenant_authorized(
-            &no_memberships,
-            "tenant-a",
-            true
-        ));
-        assert!(oidc_tenant_authorized(
-            &no_memberships,
-            "tenant-a",
-            false
-        ));
+        assert!(!oidc_tenant_authorized(&no_memberships, "tenant-a", true));
+        assert!(oidc_tenant_authorized(&no_memberships, "tenant-a", false));
     }
 
     async fn state(signer_url: &str) -> ApiState {
