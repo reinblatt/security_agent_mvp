@@ -114,7 +114,27 @@ test counts.
   - [x] Release publishing: `keyctl publish-target` hashes+copies the artifact
     into `{mirror}/targets/{kind}/{name}/{version}`, upserts it into signed
     `TargetsMetadata`, re-signs with `module-signer`, supports `--revoke`
-  - [ ] Bad-build canary halt/rollback lab acceptance
+  - [x] Bad-build canary halt/rollback lab acceptance
+    - Agent daemon update loop (`agent::updater::ModuleUpdater`,
+      `--targets-url`/`--update-secs`): fetches signed `targets.json` from the
+      artifact mirror, verifies it under `module-signer`, evaluates module
+      releases through the ring logic, fetches artifacts hash-pinned,
+      health-checks them in wasmtime (`run` export), adopts only on success,
+      and rolls back to the recorded previous version when the running
+      version is revoked. Per-module state in `{state_dir}/modules/`.
+    - Ingest `POST /agent/module-report` + dispatch-token-guarded
+      `GET /module-stats` aggregate per-(agent,module,version) ok/fail
+      counters for the canary error-rate halt decision.
+    - `keyctl publish-target` gained `--canary-permille`/`--staged-permille`
+      rollout-plan overrides; mirror outputs are written world-readable
+      (0644/0755) since integrity is the signed pin, not file permissions.
+    - lab-e2e proves live: ring shaping puts one agent in canary; stable
+      v1.0.0 adopted fleet-wide; trapping v2.0.0 canary build fails the
+      sandbox health check on the canary agent only (stable agent never
+      evaluates it), error rate 1000‰ ≥ 20‰ halt threshold, signed revoke
+      stops evaluation; good v3.0.0 canary adopted then revoked → rollback
+      to 1.0.0. Agent *binary* self-update remains unimplemented (needs
+      self-replace + restart health check).
 - [x] Phase 8 — NVD/catalog
   - [x] Seed/catalog domain logic and unit tests
   - [x] HTTP NVD seed/catalog ingestion: `NVD_SEED_URL`/`PATCH_CATALOG_URL`

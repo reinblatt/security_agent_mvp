@@ -81,8 +81,18 @@ a feature is only listed as done when an automated test exercises it.
   (agent/module), revoked→rollback. `WasmtimeExecutor` runs fuel-limited WASM
   with explicit WASI preopens only; `ArtifactFetcher` downloads release bytes
   from the signed `repository_base` (no redirects, size cap, sha256/length pin
-  verified before return and again at load). `tough` was evaluated and
+  verified before return and again at load) plus an unpinned `get_bytes` for
+  signed metadata documents. `tough` was evaluated and
   rejected — TUF 1.0 cannot express hybrid Ed25519+ML-DSA-65 signatures.
+- Module rollout loop (`updater::ModuleUpdater`, daemon `--targets-url` /
+  `--update-secs`): polls the signed `targets.json`, verifies it under
+  `module-signer`, selects per-ring module releases, fetches artifacts
+  hash-pinned, health-checks them in wasmtime (`run` export), adopts only on
+  success, rolls back to the recorded previous version on revocation, and
+  reports outcomes to ingest (`POST /agent/module-report`; aggregated
+  per-(agent,module,version) counters at dispatch-token-guarded
+  `GET /module-stats` for the canary error-rate halt decision). Per-module
+  state persists in `{state_dir}/modules/`.
 - `.status` CLI: `agent id`, `agent verify`.
 - Daemon (`daemon` subcommand): mTLS poll loop with cert auto-renewal
   (`/agent/renew` at 2/3 lifetime, failure backoff), audit upload cursor,
@@ -126,7 +136,10 @@ a feature is only listed as done when an automated test exercises it.
   layout `TargetsMetadata::artifact_url` resolves), upserts the release into
   signed `TargetsMetadata` (loaded from `--existing` or fresh), validates,
   bumps `version`, and re-signs with the `module-signer` key. `--revoke`
-  flags a release for the fleet-wide kill switch without touching artifacts.
+  flags a release for the fleet-wide kill switch without touching artifacts;
+  `--canary-permille`/`--staged-permille` override the rollout-plan ring
+  boundaries. Mirror outputs are written world-readable (0644/0755) —
+  artifacts are public, integrity is the signed pin.
 - `forge-approval`: lab-only WebAuthn assertion forger — reads the approver
   seed from signed approver-set key material, validates approver_id/key_id/
   rp_id/origin, and emits a spec-exact `Approval` (authenticator_data +
@@ -264,10 +277,15 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   hardware-authenticator end-to-end acceptance against a real passkey/security key
   remains gated.
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
-- Not yet: `targets.json` distribution to agents and the lab mirror service
-  (fetcher is implemented and unit-tested; `keyctl publish-target` produces
-  the signed metadata + mirror layout — wiring is lab-blocked), binary
-  self-update flow, WebAuthn end-to-end against a real authenticator,
+- ~~Not yet: `targets.json` distribution~~ **Done (Dec 21):** agents poll the
+  signed `targets.json` from the mirror (`--targets-url`), verify it under
+  `module-signer`, and run the module rollout loop above; the lab mirror
+  (nginx on the agents network) serves `targetsstate` written by
+  `keyctl publish-target`, and `agent-ubuntu-staging` now runs as the second
+  daemon so canary/stable rings are exercised live. Bad-build canary
+  halt/rollback lab acceptance passes (see IMPLEMENTATION_CHECKLIST Phase 7).
+  Still not done: agent *binary* self-update (self-replace + restart health
+  check), WebAuthn end-to-end against a real authenticator,
   dnf end-to-end downgrade (apt downgrade proven via snapshot repo; Rocky
   has no public snapshot archive — needs local mirror/keepcache),
   Ubuntu 24.04 SSH.
@@ -411,6 +429,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   acceptance~~ **Done (Dec 19):** `CaIssuer` issues real certs; lab-e2e
   covers enroll issuance, fail-closed renew probes, and daemon auto-renewal
   via `--agent-cert-ttl-secs 300`. Phase 2 is now fully checked.
-- Other ready roadmap candidates: internal signer API mTLS compose
-  acceptance; JWKS refresh/rekey live acceptance; bad-build canary
-  halt/rollback lab acceptance.
+- ~~Other ready roadmap candidates~~ **Done (Dec 19–21):** signer API mTLS
+  compose acceptance; JWKS refresh/rekey live acceptance (`api-oidc` +
+  `jwks` services, `keyctl oidc-keygen`/`oidc-mint`); bad-build canary
+  halt/rollback lab acceptance (agent module rollout loop + ingest
+  module-stats + live two-agent ring gating).
