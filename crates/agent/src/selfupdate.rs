@@ -624,7 +624,9 @@ fn fail_attempt(
     let mut suppressed = load_suppressed(state_path);
     if !suppressed.iter().any(|v| v == &eval.version) {
         suppressed.push(eval.version.clone());
-        suppressed.truncate(suppressed.len().saturating_sub(MAX_SUPPRESSED));
+        // Keep only the most recent MAX_SUPPRESSED entries.
+        let excess = suppressed.len().saturating_sub(MAX_SUPPRESSED);
+        suppressed.drain(..excess);
     }
     commit_state(
         state_path,
