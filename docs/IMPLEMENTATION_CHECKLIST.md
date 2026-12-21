@@ -168,7 +168,12 @@ test counts.
     - [x] Lab mutating MCP proposal, human approval, signer, and ingest dispatch
       - [x] Agent result and verified hybrid-signed audit-chain upload observed via
         token-guarded ingest lab read endpoints
-      - [ ] Durable ingest result/audit/Postgres persistence drill
+      - [x] Durable ingest result/audit persistence drill — `--state-dir`
+        write-through JSON snapshot (enrollment store, serial counter, job
+        queue, results, audit heads/entries, inventory); lab e2e restarts
+        ingest mid-run and verifies mTLS auth, results, audit entries, and
+        chain continuation all survive. File snapshot, not Postgres —
+        normalized schema is production hardening
       - [x] Lab compromised-control-plane drill: a signer-produced mutating envelope
         with no approvals was dispatched directly to ingest and agent result was
         recorded as refused
@@ -181,7 +186,7 @@ test counts.
     diff-based rollback downgraded `distro-info-data` u7→u5 for real on
     Debian 12 via a snapshot.debian.org artifact source; stock repos lack
     superseded versions so production needs a mirror/snapshot repo/keepcache
-  - [ ] Canary bad-build halt/rollback
+  - [x] Canary bad-build halt/rollback (see Phase 7 entry above)
 - [~] Audit
   - [x] Ingest detects deleting/editing an agent audit entry — `POST
     /agent/audit` re-verifies seq/prev_hash linkage and hybrid signatures

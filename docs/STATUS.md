@@ -232,8 +232,20 @@ Total workspace tests: **217** (`cargo test --workspace`).
   results are retained per agent as inventory snapshots, exposed read-only via
   token-guarded `GET /inventory` on the enroll listener (lab shim; production
   needs an authenticated internal channel).
-- Tests: 17 lib (incl. audit chain/tamper/binding, inventory snapshots and
-  telemetry pushes) + 3 transport handshake + 2 HTTP integration.
+- Durability (`--state-dir`): every mutation write-throughs an atomic JSON
+  snapshot (`persist.rs`) covering the enrollment store, cert-serial counter,
+  pending job queue, results, audit heads/entries, and inventory snapshots.
+  Bootstrap token/agent files seed-if-absent so a restart cannot reset token
+  `uses` (replay) or clear a revocation/renewed serial. Job delivery is
+  at-least-once across restart (drains are not persisted; agents dedup via
+  seen-set). `module_stats` is deliberately excluded — a rolling health
+  window, not evidence. Lab e2e proves restart survival end-to-end via the
+  token-guarded `POST /admin/restart` shim + container restart policy.
+  Limitation: full-state JSON rewrite per mutation; production hardening is a
+  normalized Postgres schema like the API store.
+- Tests: 18 lib (incl. audit chain/tamper/binding, inventory snapshots,
+  telemetry pushes, state-dir restart roundtrip) + 3 transport handshake +
+  2 HTTP integration.
 
 ### `agent` — mTLS transport/client (§7)
 - Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,
