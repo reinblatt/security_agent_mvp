@@ -200,6 +200,11 @@ for i in $(seq 1 30); do
 done
 curl -fsS "$OIDC_API/healthz" >/dev/null || fail "api-oidc /healthz failed"
 
+# lab-init seeds jwks.json only once per volume; a previous run's rekey step
+# leaves k2 published. Reset the served set to k1 so the run is idempotent.
+jq -n --argjson k "$(cat /lab/oidc/jwk-k1.json)" '{keys:[$k]}' > /oidcstate/jwks.json
+sleep 3 # allow one JWKS refresh cycle to adopt k1
+
 mint_jwt() { # key.pem kid preferred_username tenant kind -> ES256 JWT
   keyctl oidc-mint --key "$1" --kid "$2" --iss lab-oidc --aud lab-api \
     --user "$3" --tenant "$4" --kind "$5"
