@@ -490,8 +490,7 @@ impl Daemon {
     /// A rollback request sets `exit_requested` so the process exits and the
     /// supervisor restores `bin/prev`.
     async fn maybe_self_update(&mut self) {
-        let (Some(updater), Some(interval)) = (&self.self_updater, self.cfg.update_interval)
-        else {
+        let (Some(updater), Some(interval)) = (&self.self_updater, self.cfg.update_interval) else {
             return;
         };
         if self.exit_requested {

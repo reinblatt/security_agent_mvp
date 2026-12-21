@@ -98,7 +98,10 @@ fn now_unix() -> i64 {
 
 fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(value).map_err(std::io::Error::other)?,
+    )?;
     std::fs::rename(&tmp, path)
 }
 
@@ -214,9 +217,7 @@ impl SelfUpdater {
                     // rather than exit into a supervisor that cannot help.
                     return Ok(SelfUpdateOutcome::Continue);
                 };
-                let req = RollbackRequest {
-                    version: target,
-                };
+                let req = RollbackRequest { version: target };
                 std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
                 write_json_atomic(&self.dir.join("rollback-request.json"), &req)
                     .map_err(|e| e.to_string())?;
@@ -282,11 +283,7 @@ fn rollback_target(
     if let Some(release) = meta
         .releases
         .iter()
-        .find(|r| {
-            r.kind == TargetKind::Agent
-            && r.name == AGENT_TARGET_NAME
-            && r.version == prev
-        })
+        .find(|r| r.kind == TargetKind::Agent && r.name == AGENT_TARGET_NAME && r.version == prev)
     {
         if !meta.release_eligible_for(release, agent_id) {
             return None;
@@ -363,7 +360,10 @@ pub fn supervise(worker_args: &[String], state_dir: &Path) -> std::process::Exit
     // Resume any in-flight state from before a supervisor restart.
     let mut evaluating = read_json::<Evaluating>(&evaluating_path);
     if evaluating.is_some() {
-        eprintln!("[supervisor] resuming evaluation of {:?}", evaluating.as_ref().map(|e| &e.version));
+        eprintln!(
+            "[supervisor] resuming evaluation of {:?}",
+            evaluating.as_ref().map(|e| &e.version)
+        );
     }
 
     loop {
@@ -725,10 +725,7 @@ mod tests {
         };
         // Unpublished previous version: allowed (local restore).
         let m = meta(vec![]);
-        assert_eq!(
-            rollback_target(&m, &state, "A"),
-            Some("1.0.0".to_string())
-        );
+        assert_eq!(rollback_target(&m, &state, "A"), Some("1.0.0".to_string()));
         // Revoked previous version: refused.
         let m = meta(vec![release("1.0.0", Ring::Stable, true)]);
         assert_eq!(rollback_target(&m, &state, "A"), None);
