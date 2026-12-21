@@ -20,7 +20,7 @@ fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>] [--state-dir <dir>]");
     ExitCode::from(2)
 }
 
@@ -43,6 +43,15 @@ async fn main() -> ExitCode {
         .unwrap_or_default();
 
     let mut service = IngestService::new(trust_bundle);
+    // Durable state must load before bootstrap inserts so the snapshot's
+    // enrollment store is not clobbered; later inserts persist on top.
+    if let Some(dir) = arg_value(&args, "--state-dir") {
+        if let Err(e) = service.set_state_dir(std::path::Path::new(&dir)) {
+            eprintln!("state dir {dir}: {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("durable state dir: {dir}");
+    }
     // Repeatable: each file is {"token": "...", "record": {...}}; the record
     // (keyed by token hash) is what the store keeps.
     for token_path in all_arg_values(&args, "--bootstrap-token") {

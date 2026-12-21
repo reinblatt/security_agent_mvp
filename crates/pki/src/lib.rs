@@ -211,7 +211,11 @@ pub struct EnrollmentRecord {
 }
 
 /// In-memory enrollment store enforcing §8 rules.
-#[derive(Default)]
+///
+/// `Serialize`/`Deserialize` exist so ingest can snapshot the store to disk
+/// for restart durability; the maps are private and only round-trip through
+/// serde.
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct EnrollmentStore {
     tokens: std::collections::BTreeMap<String, EnrollmentTokenRecord>,
     agents: std::collections::BTreeMap<String, EnrollmentRecord>,
@@ -290,6 +294,12 @@ impl EnrollmentStore {
 
     pub fn get_agent(&self, agent_id: &str) -> Option<&EnrollmentRecord> {
         self.agents.get(agent_id)
+    }
+
+    /// Whether a token record with this hash is already stored. Used by the
+    /// ingest bootstrap path to seed-if-absent without resetting `uses`.
+    pub fn has_token(&self, token_hash_hex: &str) -> bool {
+        self.tokens.contains_key(token_hash_hex)
     }
 
     pub fn reset_agent(&mut self, agent_id: &str) -> bool {

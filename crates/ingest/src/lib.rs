@@ -12,6 +12,7 @@
 //! - identity for mTLS routes comes only from the verified client cert SAN (§7.1)
 
 pub mod audit;
+mod persist;
 pub mod server;
 pub mod tls;
 
@@ -74,11 +75,14 @@ pub struct IngestService {
     /// the error-rate window, which only delays an automatic-halt decision —
     /// it can never fabricate health.
     module_stats: BTreeMap<(String, String, String), proto::ModuleStat>,
+    /// When set, every mutation write-throughs an atomic JSON snapshot here
+    /// (`persist.rs`). `None` keeps the service fully in-memory.
+    state_dir: Option<std::path::PathBuf>,
 }
 
 /// Latest inventory report an agent posted (`/agent/result` for an
 /// inventory job, or the `/agent/inventory` telemetry push).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct InventorySnapshot {
     pub agent_id: String,
     /// `Some` when the snapshot came from a dispatched job result.
@@ -106,7 +110,52 @@ impl IngestService {
             audit_entries: BTreeMap::new(),
             inventory: BTreeMap::new(),
             module_stats: BTreeMap::new(),
+            state_dir: None,
         }
+    }
+
+    /// Enable durable state (`--state-dir`): loads any existing snapshot from
+    /// `dir` into the service, then write-throughs every subsequent mutation.
+    /// Call before bootstrap records are inserted so restored state is not
+    /// clobbered; inserts after this point persist on top of it.
+    pub fn set_state_dir(&mut self, dir: &std::path::Path) -> Result<(), IngestError> {
+        if let Some(state) =
+            persist::load(dir).map_err(|_| IngestError::BadRequest("state load failed"))?
+        {
+            self.store = state.store;
+            self.next_serial = state.next_serial;
+            self.jobs = state.jobs;
+            self.job_agents = state.job_agents;
+            self.results = state.results;
+            self.audit_heads = state.audit_heads;
+            self.audit_entries = state.audit_entries;
+            self.inventory = state.inventory;
+        }
+        self.state_dir = Some(dir.to_path_buf());
+        Ok(())
+    }
+
+    fn snapshot(&self) -> persist::PersistedState {
+        persist::PersistedState {
+            store: self.store.clone(),
+            next_serial: self.next_serial,
+            jobs: self.jobs.clone(),
+            job_agents: self.job_agents.clone(),
+            results: self.results.clone(),
+            audit_heads: self.audit_heads.clone(),
+            audit_entries: self.audit_entries.clone(),
+            inventory: self.inventory.clone(),
+        }
+    }
+
+    /// Write-through persistence; fails closed so a durability error surfaces
+    /// to the caller instead of silently dropping state.
+    fn persist(&self) -> Result<(), IngestError> {
+        let Some(dir) = &self.state_dir else {
+            return Ok(());
+        };
+        persist::save(dir, &self.snapshot())
+            .map_err(|_| IngestError::BadRequest("state persist failed"))
     }
 
     /// Configure the `tls-ca` used to issue agent client certs (§7.1).
@@ -159,6 +208,7 @@ impl IngestService {
             .entry(agent_id.to_string())
             .or_default()
             .push_back(envelope);
+        self.persist()?;
         Ok(())
     }
 
@@ -215,6 +265,7 @@ impl IngestService {
             }
         }
         self.results.insert(report.job_id.clone(), report);
+        self.persist()?;
         Ok(())
     }
 
@@ -250,6 +301,7 @@ impl IngestService {
                 result: value,
             },
         );
+        self.persist()?;
         Ok(())
     }
 
@@ -287,6 +339,7 @@ impl IngestService {
             .entry(id.agent_id.clone())
             .or_default()
             .extend(upload.entries);
+        self.persist()?;
         Ok(count)
     }
 
@@ -358,16 +411,33 @@ impl IngestService {
         self.results.get(job_id)
     }
 
+    /// Bootstrap seed: inserts only when absent. With durable state the
+    /// snapshot is authoritative — re-inserting a bootstrap token would reset
+    /// its `uses` count (token replay) and re-inserting an agent record would
+    /// clear a revocation or a renewed cert serial.
     pub fn insert_token(&mut self, record: pki::EnrollmentTokenRecord) {
+        if self.store.has_token(&record.token_hash_hex) {
+            return;
+        }
         self.store.insert_token(record);
+        let _ = self.persist();
     }
 
+    /// Bootstrap seed: inserts only when absent (see [`Self::insert_token`]).
     pub fn insert_agent(&mut self, record: pki::EnrollmentRecord) {
+        if self.store.get_agent(&record.agent_id).is_some() {
+            return;
+        }
         self.store.insert_agent(record);
+        let _ = self.persist();
     }
 
     pub fn reset_agent(&mut self, agent_id: &str) -> bool {
-        self.store.reset_agent(agent_id)
+        if self.store.reset_agent(agent_id) {
+            let _ = self.persist();
+            return true;
+        }
+        false
     }
 
     fn alloc_serial(&mut self) -> u64 {
@@ -412,6 +482,7 @@ impl IngestService {
             )?
         };
         let rec = self.store.enroll(req, now, serial_hex)?;
+        self.persist()?;
         Ok(EnrollResponse {
             agent_id: rec.agent_id,
             tenant_id: rec.tenant_id,
@@ -455,6 +526,7 @@ impl IngestService {
             )?
         };
         self.store.set_cert_serial(&id.agent_id, serial_hex.clone());
+        self.persist()?;
         Ok(RenewResponse {
             agent_id: id.agent_id,
             tenant_id: id.tenant_id,
@@ -979,5 +1051,99 @@ mod tests {
             err,
             IngestError::AuditRejected(audit::AuditReject::IdentityNotBound)
         ));
+    }
+
+    #[test]
+    fn state_dir_roundtrip_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = generate_token();
+        let (key, ed_hex, ml_hex) = audit_identity();
+        let id = pki::AgentIdentity {
+            trust_domain: "safe-endpoint.local".into(),
+            tenant_id: "t1".into(),
+            agent_id: "A1".into(),
+        };
+        let san = pki::agent_san_uri("safe-endpoint.local", "t1", "A1");
+
+        // Phase 1 ("process" 1): pre-enrolled audit-bound agent, a queued job,
+        // a recorded result, and one accepted audit entry.
+        {
+            let mut svc = service_with_ca();
+            svc.set_state_dir(dir.path()).unwrap();
+            svc.insert_agent(pki::EnrollmentRecord {
+                agent_id: "A1".into(),
+                tenant_id: "t1".into(),
+                env: "prod".into(),
+                hostname: "h".into(),
+                os: "linux".into(),
+                machine_id_hash: "m".into(),
+                cert_serial: "s1".into(),
+                revoked: false,
+                identity_ed25519: ed_hex,
+                identity_ml_dsa: ml_hex,
+            });
+            svc.insert_token(EnrollmentTokenRecord::new(
+                &token, "t1", "prod", 1, 1000, "admin",
+            ));
+            svc.enqueue_job("A1", envelope_for("job-p1")).unwrap();
+            svc.record_result(
+                "A1",
+                proto::JobResultReport {
+                    job_id: "job-p1".into(),
+                    action: proto::Action::Inventory,
+                    decision: "succeeded".into(),
+                    reason: None,
+                    result_digest: None,
+                    result: Some(serde_json::json!({"os": "linux"})),
+                },
+            )
+            .unwrap();
+            svc.record_audit(
+                &id,
+                AuditUpload {
+                    agent_id: "A1".into(),
+                    entries: vec![signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1")],
+                },
+            )
+            .unwrap();
+        }
+
+        // Phase 2 ("restart"): everything survives; the queued job is still
+        // pending (delivery drains are intentionally not persisted, giving
+        // at-least-once semantics — agents dedup via their seen-set).
+        let mut svc = service_with_ca();
+        svc.set_state_dir(dir.path()).unwrap();
+        assert_eq!(svc.authenticate_client(Some(&san)).unwrap().agent_id, "A1");
+        assert_eq!(svc.pending_jobs("A1").len(), 1);
+        assert!(svc.result_for("job-p1").is_some());
+        assert_eq!(svc.audit_entries("A1").len(), 1);
+        assert_eq!(svc.inventory_snapshots().len(), 1);
+
+        // Audit chain head survived: seq 2 must continue from entry 1's hash.
+        let prev = hex::encode(svc.audit_entries("A1")[0].entry_hash());
+        let e2 = signed_audit_entry(&key, 2, &prev, "A1");
+        svc.record_audit(
+            &id,
+            AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e2],
+            },
+        )
+        .unwrap();
+        assert_eq!(svc.audit_entries("A1").len(), 2);
+
+        // Bootstrap seed-if-absent: re-inserting the token record must not
+        // reset `uses`. Enroll A2 (consumes the single use), restart again,
+        // and confirm the token stays exhausted.
+        svc.enroll(&req(&token, "A2"), 900).unwrap();
+        drop(svc);
+        let mut svc = service_with_ca();
+        svc.set_state_dir(dir.path()).unwrap();
+        svc.insert_token(EnrollmentTokenRecord::new(
+            &token, "t1", "prod", 1, 1000, "admin",
+        ));
+        assert!(svc.enroll(&req(&token, "A3"), 900).is_err());
+        // ...but the enrolled agents still authenticate.
+        assert!(svc.authenticate_client(Some(&san)).is_ok());
     }
 }

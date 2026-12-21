@@ -93,6 +93,7 @@ services:
 
   ingest:
     image: safe-endpoint-lab:local
+    restart: unless-stopped
     depends_on:
       init:
         condition: service_completed_successfully
@@ -113,9 +114,13 @@ services:
        "--bootstrap-token", "/lab/ingest/vm-token-1.json",
        "--bootstrap-token", "/lab/ingest/vm-token-2.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
-       "--dispatch-token-file", "/lab/ingest/dispatch-token"]
+       "--dispatch-token-file", "/lab/ingest/dispatch-token",
+       "--state-dir", "/var/lib/safe-endpoint-ingest"]
     volumes:
       - labstate:/lab:ro
+      # Durable ingest state (§8/§13): enrollment store, job queue, results,
+      # audit chain — survives the e2e restart drill.
+      - ingeststate:/var/lib/safe-endpoint-ingest
     # mgmt so the api can proxy the token-guarded /inventory snapshot feed;
     # agents for the mTLS/enroll listeners.
     networks: [agents, mgmt]
@@ -360,6 +365,7 @@ services:
 
 volumes:
   labstate:
+  ingeststate:
   agentstate:
   enrollstate:
   oidcstate:

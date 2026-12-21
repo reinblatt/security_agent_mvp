@@ -101,7 +101,7 @@ pub fn verify_batch(
 }
 
 /// Head position an agent's next upload must continue from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuditHead {
     pub seq: u64,
     pub hash: String,

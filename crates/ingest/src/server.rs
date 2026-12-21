@@ -228,6 +228,21 @@ where
                 }
             }
         }
+        // Lab-only durability drill: respond, then exit the process so the
+        // container restart policy brings the service back on its persisted
+        // state dir. Same shared-token guard as /dispatch; never enabled in
+        // production (no dispatch token configured there).
+        ("POST", "/admin/restart") if allow_dispatch => {
+            if !dispatch_authorized(svc, &headers).await {
+                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
+            } else {
+                tokio::spawn(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    std::process::exit(0);
+                });
+                ("200 OK", "{\"ok\":true}".into())
+            }
+        }
         // Scheduled telemetry push (§12): agent posts its inventory JSON on a
         // cadence; identity comes from the verified client-cert SAN.
         ("POST", "/agent/inventory") => match serde_json::from_str::<serde_json::Value>(body) {

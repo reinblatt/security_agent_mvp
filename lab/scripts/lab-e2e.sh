@@ -541,5 +541,86 @@ for d in $CANARY_STATES; do
 done
 pass "revoked running version triggered rollback to labmod 1.0.0"
 
+echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
+# Snapshot control-plane-visible state, trigger the lab-only restart shim
+# (token-guarded, same as /dispatch), and verify nothing was lost when the
+# service comes back on its persisted state dir.
+RESULTS_BEFORE=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  "https://${INGEST_HOST}:${ENROLL_PORT}/results" | jq 'length')
+AUDIT_BEFORE=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  -H "x-agent-id: $ENROLL_AGENT_ID" \
+  "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+[ "$RESULTS_BEFORE" -gt 0 ] && [ "$AUDIT_BEFORE" -gt 0 ] \
+  || fail "pre-restart state empty (results=$RESULTS_BEFORE audit=$AUDIT_BEFORE)"
+
+curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/admin/restart" >/dev/null
+
+UP=0
+for i in $(seq 1 60); do
+  if curl --cacert "$LAB/pki/ca.pem" --connect-timeout 2 --noproxy '*' -sS -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/" 2>/dev/null; then
+    UP=1; break
+  fi
+  sleep 1
+done
+[ "$UP" = 1 ] || fail "ingest did not come back after restart"
+
+# Enrollment survived: the existing client cert still authenticates over mTLS.
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -cert "$LAB/agent/client.pem" -key "$LAB/agent/client.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' && pass "agent mTLS auth works after ingest restart" \
+  || fail "agent cert rejected after ingest restart (enrollment state lost?)"
+
+RESULTS_AFTER=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  "https://${INGEST_HOST}:${ENROLL_PORT}/results" | jq 'length')
+AUDIT_AFTER=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  -H "x-agent-id: $ENROLL_AGENT_ID" \
+  "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+[ "$RESULTS_AFTER" -ge "$RESULTS_BEFORE" ] \
+  || fail "results lost across restart ($RESULTS_BEFORE -> $RESULTS_AFTER)"
+[ "$AUDIT_AFTER" -ge "$AUDIT_BEFORE" ] \
+  || fail "audit entries lost across restart ($AUDIT_BEFORE -> $AUDIT_AFTER)"
+pass "ingest state survived restart (results=$RESULTS_AFTER audit=$AUDIT_AFTER)"
+
+# Audit chain continuity: dispatch a fresh job; the agent's next upload must
+# continue from the restored head — a reset head would reject it as a gap.
+PROPOSE2=$(curl -fsS \
+  -H "x-safe-tenant: tenant-a" \
+  -H 'x-safe-principal: {"kind":"ai_agent","id":"ai-lab"}' \
+  -H "content-type: application/json" \
+  -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
+  "$API_URL/mcp/tools/inventory")
+JOB2_ID=$(printf '%s' "$PROPOSE2" | jq -r '.job_id')
+[ -n "$JOB2_ID" ] && [ "$JOB2_ID" != "null" ] || fail "post-restart proposal returned no job id"
+
+for i in $(seq 1 45); do
+  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  if printf '%s' "$RESULTS" | jq -e --arg id "$JOB2_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+printf '%s' "$RESULTS" | jq -e --arg id "$JOB2_ID" 'any(.[]; .job_id == $id)' >/dev/null \
+  || fail "post-restart job $JOB2_ID produced no result"
+pass "post-restart job $JOB2_ID executed and result recorded"
+
+for i in $(seq 1 45); do
+  AUDIT_NOW=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    -H "x-agent-id: $ENROLL_AGENT_ID" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+  [ "$AUDIT_NOW" -gt "$AUDIT_AFTER" ] && break
+  sleep 1
+done
+[ "$AUDIT_NOW" -gt "$AUDIT_AFTER" ] \
+  || fail "audit chain did not continue after restart (head reset?)"
+pass "audit chain continued across restart ($AUDIT_AFTER -> $AUDIT_NOW entries)"
+
 echo ""
 echo "=== ALL LAB E2E CHECKS PASSED ==="
