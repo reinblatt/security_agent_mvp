@@ -160,6 +160,8 @@ services:
         condition: service_started
     environment:
       RUST_LOG: info
+      # Shorten the supervised self-update health window for bounded runs.
+      SAFE_ENDPOINT_HEALTH_SECS: "15"
     volumes:
       - labstate:/lab:ro
       - agentstate:/var/lib/safe-endpoint
@@ -206,6 +208,7 @@ services:
         condition: service_started
     environment:
       RUST_LOG: info
+      SAFE_ENDPOINT_HEALTH_SECS: "15"
     volumes:
       - labstate:/lab:ro
       - enrollstate:/var/lib/safe-endpoint

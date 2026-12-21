@@ -541,6 +541,89 @@ for d in $CANARY_STATES; do
 done
 pass "revoked running version triggered rollback to labmod 1.0.0"
 
+echo "[e2e] agent binary self-update: canary adopt -> bad build rollback -> revoke rollback"
+# §11 Phase 7 binary self-update. `agent run` is a supervisor that swaps
+# {state_dir}/self-update/bin/active only after the candidate survives a
+# supervised health window; bin/prev is the rollback target. The same signed
+# targets.json + ring plan drives it — agent-kind releases are evaluated
+# alongside module releases. State is observable on the ro agent volumes.
+su_current() { jq -r '.current_version // empty' "$1/self-update/state.json" 2>/dev/null; }
+su_suppressed() { jq -r '(.suppressed // []) | join(",")' "$1/self-update/state.json" 2>/dev/null; }
+
+cp /usr/local/bin/agent "$TMP/agent-bin"
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --artifact "$TMP/agent-bin" --kind agent --name safe-endpoint-agent \
+  --version 1.0.0 --ring canary --out-dir /targets >/dev/null
+
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 120); do
+    [ "$(su_current "$d")" = "1.0.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "canary agent at $d did not adopt agent binary 1.0.0 (current=$(su_current "$d"))"
+done
+pass "canary agent(s) adopted agent binary 1.0.0 via supervised swap + health window"
+for d in $STABLE_STATES; do
+  [ "$(su_current "$d")" != "1.0.0" ] \
+    || fail "stable-ring agent self-updated to the canary binary at $d"
+done
+[ -n "$STABLE_STATES" ] && pass "stable-ring agent did not receive the canary binary"
+
+# The adopted build must still do real work: dispatch a job and wait for its
+# result (the lab publishes the same agent bytes under a new version label —
+# this proves the swap/restart/health machinery end-to-end, not new code).
+PROPOSE3=$(curl -fsS \
+  -H "x-safe-tenant: tenant-a" \
+  -H 'x-safe-principal: {"kind":"ai_agent","id":"ai-lab"}' \
+  -H "content-type: application/json" \
+  -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
+  "$API_URL/mcp/tools/inventory")
+JOB3_ID=$(printf '%s' "$PROPOSE3" | jq -r '.job_id')
+[ -n "$JOB3_ID" ] && [ "$JOB3_ID" != "null" ] || fail "post-self-update proposal returned no job id"
+for i in $(seq 1 45); do
+  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
+    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  printf '%s' "$RESULTS" | jq -e --arg id "$JOB3_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1 && break
+  sleep 1
+done
+printf '%s' "$RESULTS" | jq -e --arg id "$JOB3_ID" 'any(.[]; .job_id == $id)' >/dev/null \
+  || fail "self-updated agent produced no result for $JOB3_ID"
+pass "self-updated agent still executes jobs ($JOB3_ID)"
+
+# Bad canary binary: /bin/false is a valid ELF that exits immediately — the
+# supervised health window must fail it MAX_ATTEMPTS times, restore bin/prev,
+# and suppress the version so it is never retried.
+cp /bin/false "$TMP/bad-agent" 2>/dev/null || cp /usr/bin/false "$TMP/bad-agent"
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --artifact "$TMP/bad-agent" --kind agent --name safe-endpoint-agent \
+  --version 1.1.0 --ring canary --out-dir /targets >/dev/null
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 150); do
+    [ "$(su_current "$d")" = "1.0.0" ] && [[ "$(su_suppressed "$d")" == *"1.1.0"* ]] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "bad agent binary not rolled back at $d (current=$(su_current "$d") suppressed=$(su_suppressed "$d"))"
+done
+pass "bad agent binary failed the health window, rolled back, and was suppressed"
+
+# Fleet kill switch on the binary channel: revoke the running version -> the
+# worker requests rollback, the supervisor restores bin/prev and respawns.
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --kind agent --name safe-endpoint-agent --version 1.0.0 --ring canary --revoke \
+  --out-dir /targets >/dev/null
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 120); do
+    [ "$(su_current "$d")" = "0.1.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "revoked agent binary did not roll back at $d (current=$(su_current "$d"))"
+done
+pass "revoked running agent binary triggered rollback to previous build"
+
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim
 # (token-guarded, same as /dispatch), and verify nothing was lost when the

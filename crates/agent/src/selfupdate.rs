@@ -443,7 +443,10 @@ pub fn supervise(worker_args: &[String], state_dir: &Path) -> std::process::Exit
         }
 
         // --- spawn worker if none ---
-        if child.is_none() && evaluating.is_none() {
+        // Also covers supervisor-restart resume: evaluating.json may exist
+        // with no child — the candidate must be respawned to finish its
+        // health window.
+        if child.is_none() {
             // Back off after rapid crash loops.
             if rapid_exits > 0 {
                 std::thread::sleep(Duration::from_secs((rapid_exits.min(5)) as u64));
