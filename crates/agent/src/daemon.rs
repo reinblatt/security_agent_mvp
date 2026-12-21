@@ -295,8 +295,19 @@ pub struct Daemon {
     last_inventory_report: i64,
     /// Module rollout checker (§11 Phase 7); `None` when `targets_url` unset.
     updater: Option<crate::updater::ModuleUpdater>,
+    /// Binary self-update checker (§11 Phase 7); `Some` only when running as
+    /// the supervised worker (`SAFE_ENDPOINT_AGENT_WORKER`) with a targets
+    /// URL — the supervisor owns the actual swap/rollback.
+    self_updater: Option<crate::selfupdate::SelfUpdater>,
+    /// Set when the self-updater staged a rollback and asked the worker to
+    /// exit so the supervisor can restore `bin/prev`.
+    exit_requested: bool,
     /// Unix time of the last module-rollout check (0 = never).
     last_update_check: i64,
+    /// Unix time of the last self-update check (0 = never). Separate from
+    /// `last_update_check` — the two updaters share the interval but must not
+    /// starve each other.
+    last_self_update_check: i64,
 }
 
 impl Daemon {
@@ -318,6 +329,18 @@ impl Daemon {
                 url,
             )
         });
+        let self_updater = if std::env::var_os(crate::selfupdate::WORKER_ENV).is_some() {
+            cfg.targets_url.as_ref().map(|url| {
+                crate::selfupdate::SelfUpdater::new(
+                    material.trust.clone(),
+                    material.processor.config().agent_id.clone(),
+                    &cfg.state_dir,
+                    url,
+                )
+            })
+        } else {
+            None
+        };
         Ok(Self {
             material,
             client,
@@ -328,7 +351,10 @@ impl Daemon {
             audit_cursor_path,
             last_inventory_report: 0,
             updater,
+            self_updater,
+            exit_requested: false,
             last_update_check: 0,
+            last_self_update_check: 0,
         })
     }
 
@@ -415,6 +441,7 @@ impl Daemon {
         self.upload_audit().await?;
         self.maybe_report_inventory().await;
         self.maybe_update_modules().await;
+        self.maybe_self_update().await;
         Ok(handled)
     }
 
@@ -454,6 +481,34 @@ impl Daemon {
             .await
         {
             eprintln!("[agent] module report failed: {e}");
+        }
+    }
+
+    /// §11 Phase 7 binary self-update: on the same interval as module checks,
+    /// evaluate `TargetKind::Agent` releases. Staging a candidate or requesting
+    /// a rollback only writes state files — the supervisor performs the swap.
+    /// A rollback request sets `exit_requested` so the process exits and the
+    /// supervisor restores `bin/prev`.
+    async fn maybe_self_update(&mut self) {
+        let (Some(updater), Some(interval)) = (&self.self_updater, self.cfg.update_interval)
+        else {
+            return;
+        };
+        if self.exit_requested {
+            return;
+        }
+        let now = now();
+        if now.saturating_sub(self.last_self_update_check) < interval.as_secs().max(1) as i64 {
+            return;
+        }
+        self.last_self_update_check = now;
+        match updater.check_once(None).await {
+            Ok(crate::selfupdate::SelfUpdateOutcome::ExitRequested) => {
+                eprintln!("[agent] self-update rollback staged; exiting for supervisor");
+                self.exit_requested = true;
+            }
+            Ok(crate::selfupdate::SelfUpdateOutcome::Continue) => {}
+            Err(e) => eprintln!("[agent] self-update check: {e}"),
         }
     }
 
@@ -588,6 +643,19 @@ impl Daemon {
 
 /// Run the poll loop until interrupted. Logs one line per cycle to stderr.
 pub async fn run(cfg: DaemonConfig) -> std::io::Result<()> {
+    // Supervisor heartbeat (§11 self-update): touched from a plain thread so
+    // it stays fresh even while a long-running action blocks the poll loop.
+    // The supervisor requires a fresh heartbeat to commit a candidate build.
+    {
+        let heartbeat = cfg.state_dir.join("self-update").join("heartbeat");
+        std::thread::spawn(move || loop {
+            if let Some(parent) = heartbeat.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&heartbeat, now().to_string());
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    }
     let mut daemon = Daemon::new(&cfg)?;
     let agent_id = daemon.material.processor.config().agent_id.clone();
     eprintln!(
@@ -606,6 +674,9 @@ pub async fn run(cfg: DaemonConfig) -> std::io::Result<()> {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
+        }
+        if daemon.exit_requested {
+            return Ok(());
         }
         tokio::time::sleep(cfg.poll_interval).await;
     }

@@ -11,6 +11,7 @@ pub mod client;
 pub mod daemon;
 pub mod fetch;
 pub mod identity;
+pub mod selfupdate;
 pub mod seen;
 pub mod transport;
 pub mod updater;

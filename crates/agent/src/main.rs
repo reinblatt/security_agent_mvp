@@ -200,6 +200,16 @@ fn run_daemon(args: &[String]) -> ExitCode {
         },
     };
 
+    // §11 self-update: `agent run` is the supervisor (PID 1 of the agent
+    // tree). It re-executes this same binary with SAFE_ENDPOINT_AGENT_WORKER
+    // set to run the actual daemon; the worker stages candidates and the
+    // supervisor owns swap/health-check/rollback. Set the env var manually
+    // only for debugging — without a supervisor, self-update requests are
+    // inert but harmless.
+    if std::env::var_os(agent::selfupdate::WORKER_ENV).is_none() {
+        return agent::selfupdate::supervise(&args[1..], &cfg.state_dir);
+    }
+
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
