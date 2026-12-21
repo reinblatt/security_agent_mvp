@@ -397,6 +397,10 @@ pub fn supervise(worker_args: &[String], state_dir: &Path) -> std::process::Exit
         // --- staged candidate: verify, back up, install, evaluate ---
         if evaluating.is_none() {
             if let Some(pending) = read_json::<PendingUpdate>(&pending_path) {
+                // Consume the request up front: the candidate file is the
+                // source of truth from here on, and a stale pending.json
+                // must never be re-installed after commit/rollback.
+                let _ = std::fs::remove_file(&pending_path);
                 match install_candidate(&candidate, &active, &prev, &pending) {
                     Ok(()) => {
                         let eval = Evaluating {
