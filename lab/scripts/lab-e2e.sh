@@ -614,15 +614,31 @@ for d in $CANARY_STATES; do
 done
 pass "bad agent binary failed the health window, rolled back, and was suppressed"
 
-# Fleet kill switch on the binary channel: revoke the running version -> the
-# worker requests rollback, the supervisor restores bin/prev and respawns.
+# Fleet kill switch on the binary channel: adopt a fresh good build, then
+# revoke the *running* version -> the worker requests rollback, the
+# supervisor restores bin/prev (the non-revoked previous) and respawns.
+# (Revoking 1.0.0 instead would be refused: after the failed 1.1.0, bin/prev
+# holds the 1.0.0 bytes, so the only rollback target is itself revoked —
+# fail-closed is covered by rollback_target's revoked check.)
 keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
-  --kind agent --name safe-endpoint-agent --version 1.0.0 --ring canary --revoke \
+  --artifact "$TMP/agent-bin" --kind agent --name safe-endpoint-agent \
+  --version 1.2.0 --ring canary --out-dir /targets >/dev/null
+for d in $CANARY_STATES; do
+  ok=0
+  for i in $(seq 1 120); do
+    [ "$(su_current "$d")" = "1.2.0" ] && { ok=1; break; }
+    sleep 1
+  done
+  [ "$ok" = 1 ] || fail "canary agent at $d did not adopt agent binary 1.2.0 (current=$(su_current "$d"))"
+done
+pass "canary agent(s) adopted agent binary 1.2.0"
+keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
+  --kind agent --name safe-endpoint-agent --version 1.2.0 --ring canary --revoke \
   --out-dir /targets >/dev/null
 for d in $CANARY_STATES; do
   ok=0
   for i in $(seq 1 120); do
-    [ "$(su_current "$d")" = "0.1.0" ] && { ok=1; break; }
+    [ "$(su_current "$d")" = "1.0.0" ] && { ok=1; break; }
     sleep 1
   done
   [ "$ok" = 1 ] || fail "revoked agent binary did not roll back at $d (current=$(su_current "$d"))"

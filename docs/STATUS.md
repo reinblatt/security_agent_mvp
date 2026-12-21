@@ -296,8 +296,15 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   `keyctl publish-target`, and `agent-ubuntu-staging` now runs as the second
   daemon so canary/stable rings are exercised live. Bad-build canary
   halt/rollback lab acceptance passes (see IMPLEMENTATION_CHECKLIST Phase 7).
-  Still not done: agent *binary* self-update (self-replace + restart health
-  check), WebAuthn end-to-end against a real authenticator,
+  Agent *binary* self-update is implemented and lab-verified (Dec 21):
+  `agent run` is a supervisor that swaps `{state_dir}/self-update/bin/active`
+  only after the candidate survives a supervised health window (`bin/prev`
+  is the rollback target; failed versions are suppressed, revoked running
+  versions trigger restore). The same signed `targets.json` + ring plan
+  drives `TargetKind::Agent` releases; lab-e2e proves canary adopt → bad
+  `/bin/false` build health-window rollback + suppression → good 1.2.0
+  adopt → revoke → rollback to previous. Still not done: WebAuthn
+  end-to-end against a real authenticator,
   dnf end-to-end downgrade (apt downgrade proven via snapshot repo; Rocky
   has no public snapshot archive — needs local mirror/keepcache),
   Ubuntu 24.04 SSH.

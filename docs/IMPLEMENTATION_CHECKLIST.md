@@ -133,8 +133,22 @@ test counts.
       sandbox health check on the canary agent only (stable agent never
       evaluates it), error rate 1000‰ ≥ 20‰ halt threshold, signed revoke
       stops evaluation; good v3.0.0 canary adopted then revoked → rollback
-      to 1.0.0. Agent *binary* self-update remains unimplemented (needs
-      self-replace + restart health check).
+      to 1.0.0.
+    - Agent *binary* self-update (§11 Phase 7): `agent run` splits into a
+      supervisor + `SAFE_ENDPOINT_AGENT_WORKER` child. The worker polls the
+      same signed `targets.json` for `TargetKind::Agent` releases, fetches +
+      pin-verifies + ELF-checks candidates, and stages `pending.json`; the
+      supervisor re-verifies the hash, backs up `bin/active`→`bin/prev`,
+      atomically swaps, and commits only if the new worker keeps a fresh
+      heartbeat through the health window (`SAFE_ENDPOINT_HEALTH_SECS`,
+      default 30 s). Failures retry to `MAX_ATTEMPTS` then restore `prev`
+      and suppress the version; a revoked running version makes the worker
+      request rollback (refused fail-closed when `bin/prev` is itself
+      revoked or ring-ineligible). State lives in
+      `{state_dir}/self-update/` and survives supervisor restarts.
+      lab-e2e proves live: canary-only adoption, stable ring excluded,
+      post-swap job execution, `/bin/false` bad build rolled back +
+      suppressed, good 1.2.0 adopt, revoke → rollback to previous build.
 - [x] Phase 8 — NVD/catalog
   - [x] Seed/catalog domain logic and unit tests
   - [x] HTTP NVD seed/catalog ingestion: `NVD_SEED_URL`/`PATCH_CATALOG_URL`
