@@ -134,7 +134,8 @@ impl ModuleUpdater {
                 }
             }
             RolloutDecision::Update(release) => {
-                self.try_adopt(tls, meta, &release, state.previous.clone())
+                // The version being replaced becomes the rollback target.
+                self.try_adopt(tls, meta, &release, state.current.clone())
                     .await
             }
             RolloutDecision::Rollback => {
