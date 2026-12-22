@@ -257,6 +257,24 @@ Total workspace tests: **229** (`cargo test --workspace`).
   Mgmt-network only; agents cannot reach it.
 - Tests: 1 lib (SAN gate + issuance binding).
 
+### `ckptsvc` — audit-checkpoint signing service (§13) — SCAFFOLDED, not yet wired
+- The only holder of the `audit-checkpoint` role key. mTLS listener (TLS 1.3,
+  client auth required); `POST /checkpoint` signs an `AuditCheckpoint`
+  (tenant_id, version, last_seq_per_agent, merkle_root over agent head hashes)
+  only for peers whose SPIFFE SAN matches `--client-san` (the ingest service
+  identity), then appends the `SignedCheckpoint` to
+  `{publish-dir}/{tenant}/{version}.json` — create-new, never overwrite, so
+  the publish store is an append-only tamper-evidence anchor. Tenant ids are
+  restricted to `[A-Za-z0-9_-]` (no path traversal).
+- NOT YET WIRED: ingest does not yet compute/post checkpoints (needs a
+  `--checkpoint-url` client + interval task + persisted per-tenant version
+  counter), the lab has no `ckpt` service/mirror route, and there is no
+  `keyctl checkpoint-verify` auditor tool. The threat-model claim "server
+  signs audit checkpoints" is implemented here but not yet exercised
+  end-to-end.
+- Tests: 1 lib (SAN gate, hybrid sig count, append-only conflict, tenant
+  traversal rejection).
+
 ### `ingest` — mTLS server and agent-facing handlers (§7, §8)
 - TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth
   for `/enroll`; requires `X25519MLKEM768` as preferred KEX.
