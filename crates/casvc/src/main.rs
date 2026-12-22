@@ -57,7 +57,7 @@ async fn main() -> ExitCode {
     let ca_cert_pem = match std::fs::read_to_string(&ca_cert) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("read ca cert {ca_cert}: {e}");
+            eprintln!("read ca cert: {e}");
             return ExitCode::FAILURE;
         }
     };
