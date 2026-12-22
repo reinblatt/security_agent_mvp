@@ -14,6 +14,7 @@ use crate::IngestError;
 /// POST `{url}/checkpoint` with the checkpoint payload; 2xx or 409 (version
 /// already published — e.g. a retry after a lost response) both mean the
 /// commitment is durably stored.
+#[derive(Clone)]
 pub struct CheckpointClient {
     url: String,
     client: reqwest::blocking::Client,

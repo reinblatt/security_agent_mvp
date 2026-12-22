@@ -185,6 +185,8 @@ fn err(e: IngestError) -> Err {
         IngestError::CaUpstream(_) => StatusCode::BAD_GATEWAY,
         IngestError::CaRejected(_) => StatusCode::BAD_REQUEST,
         IngestError::AuditRejected(_) => StatusCode::FORBIDDEN,
+        IngestError::CkptUpstream(_) => StatusCode::BAD_GATEWAY,
+        IngestError::CkptRejected(_) => StatusCode::BAD_REQUEST,
     };
     (status, Json(serde_json::json!({ "error": e.to_string() })))
 }

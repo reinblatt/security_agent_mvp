@@ -692,7 +692,7 @@ impl IngestService {
                         last_seq.insert(agent_id.clone(), head.seq);
                         if let Ok(bytes) = hex::decode(&head.hash) {
                             if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                                heads.push(*arr);
+                                heads.push(arr);
                             }
                         }
                     }
@@ -715,15 +715,12 @@ impl IngestService {
     /// successfully published; failures are reported per-tenant and do not
     /// bump that tenant's version (retried next tick).
     pub fn run_checkpoint_cycle(&mut self) -> Result<usize, IngestError> {
-        let Some(client) = &self.checkpoint_client else {
+        let Some(client) = self.checkpoint_client.clone() else {
             return Ok(0);
         };
         let pending = self.pending_checkpoints();
         let mut posted = 0;
         for cp in pending {
-            // Clone the client handle out of the borrow: `post` is &self on
-            // the client while `checkpoint_posted` needs &mut self.
-            let client = client.clone();
             match client.post(&cp) {
                 Ok(_) => {
                     self.checkpoint_posted(&cp.tenant_id)?;

@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 pki.workspace = true
+trust.workspace = true
 proto.workspace = true
 crypto.workspace = true
 thiserror.workspace = true
