@@ -296,6 +296,11 @@ impl EnrollmentStore {
         self.agents.get(agent_id)
     }
 
+    /// All enrolled agents (admin listing; records carry no secrets).
+    pub fn agents(&self) -> impl Iterator<Item = &EnrollmentRecord> {
+        self.agents.values()
+    }
+
     /// Whether a token record with this hash is already stored. Used by the
     /// ingest bootstrap path to seed-if-absent without resetting `uses`.
     pub fn has_token(&self, token_hash_hex: &str) -> bool {

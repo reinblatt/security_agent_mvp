@@ -728,6 +728,100 @@ for d in $CANARY_STATES; do
 done
 pass "revoked running agent binary triggered rollback to previous build"
 
+echo "[e2e] admin paths: token creation -> enroll -> revocation kill-switch"
+# Unauthenticated and under-privileged callers are refused.
+set +e
+NOAUTH_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  "$API_URL/api/admin/enrollment-tokens?tenant_id=tenant-a" \
+  -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","env":"prod"}')
+AI_PRINCIPAL=$(jq -rn '{kind:"ai_agent",id:"ai-lab"}' | jq -sRr @uri)
+AI_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  "$API_URL/api/admin/enrollment-tokens?tenant_id=tenant-a&principal=${AI_PRINCIPAL}" \
+  -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","env":"prod"}')
+# A token minted for a different tenant than the caller's scope is refused.
+TENANT_CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  "$API_URL/api/admin/enrollment-tokens?tenant_id=tenant-b&principal=${APPROVER_PRINCIPAL}" \
+  -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","env":"prod"}')
+set -e
+[ "$NOAUTH_CODE" = "401" ] && pass "enrollment-token creation refuses unauthenticated caller" \
+  || fail "unauthenticated token creation got HTTP $NOAUTH_CODE"
+[ "$AI_CODE" = "403" ] && pass "ai principal cannot create enrollment tokens (HTTP $AI_CODE)" \
+  || fail "ai principal created a token (HTTP $AI_CODE)"
+[ "$TENANT_CODE" = "403" ] && pass "token tenant must match caller scope (HTTP $TENANT_CODE)" \
+  || fail "cross-tenant token creation got HTTP $TENANT_CODE"
+
+# The authorized human admin mints a token; it enrolls a fresh agent end-to-end.
+TOKEN_RESP=$(curl -fsS -X POST \
+  "$API_URL/api/admin/enrollment-tokens?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}" \
+  -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","env":"prod","max_uses":1,"ttl_secs":3600}')
+NEW_TOKEN=$(printf '%s' "$TOKEN_RESP" | jq -r '.token')
+[ -n "$NEW_TOKEN" ] && [ "$NEW_TOKEN" != "null" ] \
+  && pass "admin created enrollment token via API" \
+  || fail "token creation returned no token: $TOKEN_RESP"
+
+ADMIN_AID="ADMINAGENT01"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -keyout "$TMP/adm.key" -subj "/CN=admin-agent" -out "$TMP/adm.csr" >/dev/null 2>&1
+CSR_PEM=$(cat "$TMP/adm.csr")
+ENROLL_OUT=$(jq -n --arg tok "$NEW_TOKEN" --arg aid "$ADMIN_AID" --arg csr "$CSR_PEM" \
+  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m"}' \
+  | curl -fsS --cacert "$LAB/pki/ca.pem" \
+      -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/enroll" -H "content-type: application/json" --data-binary @-)
+# cert_chain_pem is leaf+CA; the client cert file needs the leaf only.
+printf '%s' "$ENROLL_OUT" | jq -r '.cert_chain_pem' \
+  | awk '/-----BEGIN CERTIFICATE-----/{n++} n==1{print} n==2{exit}' > "$TMP/adm-leaf.pem"
+[ -s "$TMP/adm-leaf.pem" ] || fail "enroll response had no leaf cert: $ENROLL_OUT"
+
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" \
+  | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest \
+      -CAfile "$LAB/pki/ca.pem" -cert "$TMP/adm-leaf.pem" -key "$TMP/adm.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' \
+  && pass "API-minted token enrolled agent $ADMIN_AID over mTLS" \
+  || fail "token-enrolled agent cert rejected: $HTTP"
+
+# Admin listing shows the new agent; revocation then cuts it off entirely.
+AGENTS_JSON=$(curl -fsS \
+  "$API_URL/api/admin/agents?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}")
+printf '%s' "$AGENTS_JSON" | jq -e --arg id "$ADMIN_AID" \
+  'any(.[]; .agent_id == $id and .revoked == false)' >/dev/null \
+  && pass "admin agent listing includes $ADMIN_AID" \
+  || fail "agent listing missing $ADMIN_AID: $AGENTS_JSON"
+
+curl -fsS -X POST \
+  "$API_URL/api/admin/agents/revoke?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}" \
+  -H 'content-type: application/json' \
+  -d "{\"agent_id\":\"$ADMIN_AID\"}" >/dev/null \
+  && pass "admin revoked agent $ADMIN_AID" \
+  || fail "agent revocation call failed"
+
+HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" \
+  | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest \
+      -CAfile "$LAB/pki/ca.pem" -cert "$TMP/adm-leaf.pem" -key "$TMP/adm.key" -quiet 2>/dev/null || true)
+echo "$HTTP" | grep -q '"jobs"' \
+  && fail "revoked agent still authenticated over mTLS" \
+  || pass "revoked agent gets nothing (mTLS auth refused)"
+
+RENEW_CODE=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$LAB/pki/ca.pem" \
+  --cert "$TMP/adm-leaf.pem" --key "$TMP/adm.key" \
+  -X POST "https://${INGEST_HOST}:${MTLS_PORT}/agent/renew" \
+  -H 'content-type: application/json' -d '{}')
+[ "$RENEW_CODE" = "401" ] && pass "revoked agent cannot renew (HTTP $RENEW_CODE)" \
+  || fail "revoked agent renew got HTTP $RENEW_CODE"
+
+DISP_CODE=$(curl -sS --noproxy '*' --connect-timeout 5 \
+  --cacert "$LAB/pki/ca.pem" \
+  --cert "$LAB/control-plane/client.pem" --key "$LAB/control-plane/client.key" \
+  -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' \
+  -d "{\"agent_id\":\"$ADMIN_AID\",\"envelope\":{\"envelope_version\":1,\"payload\":\"e30=\",\"signatures\":[],\"approvals\":[]}}" \
+  "https://${INGEST_HOST}:${MTLS_PORT}/dispatch")
+[ "$DISP_CODE" = "400" ] && pass "revoked agent cannot be dispatched to (HTTP $DISP_CODE)" \
+  || fail "dispatch to revoked agent got HTTP $DISP_CODE"
+
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim
 # (control-plane mTLS, same as /dispatch), and verify nothing was lost when the

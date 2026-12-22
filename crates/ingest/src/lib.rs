@@ -567,6 +567,60 @@ impl IngestService {
             .ok_or(IngestError::BadRequest("issuer not configured"))
     }
 
+    /// `POST /admin/enrollment-tokens` (control-plane only): mint a
+    /// single-use-class enrollment token. The plaintext token is returned
+    /// once — only its hash is stored.
+    pub fn create_enrollment_token(
+        &mut self,
+        req: &proto::AdminTokenRequest,
+        now: i64,
+    ) -> Result<(String, pki::EnrollmentTokenRecord), IngestError> {
+        if req.tenant_id.is_empty()
+            || req.env.is_empty()
+            || req.created_by.is_empty()
+            || req.max_uses == 0
+            || req.max_uses > 1000
+            || req.ttl_secs <= 0
+            || req.ttl_secs > 90 * 24 * 3600
+        {
+            return Err(IngestError::BadRequest("invalid token request"));
+        }
+        let token = pki::generate_token();
+        let record = pki::EnrollmentTokenRecord::new(
+            &token,
+            req.tenant_id.clone(),
+            req.env.clone(),
+            req.max_uses,
+            now + req.ttl_secs,
+            req.created_by.clone(),
+        );
+        self.store.insert_token(record.clone());
+        self.persist()?;
+        Ok((token, record))
+    }
+
+    /// `POST /admin/agents/revoke` (control-plane only): mark an enrolled
+    /// agent revoked. Revoked agents fail `authenticate_client`, cannot be
+    /// dispatched to, and cannot renew — they get nothing (§8 kill switch).
+    /// Re-enrollment of the same agent_id is still possible with a fresh
+    /// token (admin reset semantics in `EnrollmentStore::enroll`).
+    pub fn revoke_agent(&mut self, agent_id: &str) -> Result<(), IngestError> {
+        if agent_id.is_empty() {
+            return Err(IngestError::BadRequest("missing agent_id"));
+        }
+        if !self.store.reset_agent(agent_id) {
+            return Err(IngestError::BadRequest("unknown agent"));
+        }
+        self.persist()?;
+        Ok(())
+    }
+
+    /// `GET /admin/agents` (control-plane only): enrollment records for the
+    /// admin view. No secrets — records carry public identity keys only.
+    pub fn list_agents(&self) -> Vec<pki::EnrollmentRecord> {
+        self.store.agents().cloned().collect()
+    }
+
     /// `/enroll` is served on a listener without client-cert auth but requires a
     /// valid one-time token. The agent_id must already be derived from the key
     /// in the CSR by the caller; we bind the issued record to that id.
@@ -967,6 +1021,53 @@ mod tests {
             .authenticate_client(Some("spiffe://example.com/tenant/t1/agent/A1"))
             .unwrap_err();
         assert_eq!(err, IngestError::IdentityMismatch);
+    }
+
+    #[test]
+    fn admin_token_create_enroll_and_revoke() {
+        let mut svc = enrolled_service(); // A1 enrolled via bootstrap token
+
+        // Token creation validates bounds and returns the plaintext once.
+        let bad = proto::AdminTokenRequest {
+            tenant_id: "t1".into(),
+            env: "prod".into(),
+            max_uses: 0,
+            ttl_secs: 60,
+            created_by: "admin".into(),
+        };
+        assert!(svc.create_enrollment_token(&bad, 1000).is_err());
+        let good = proto::AdminTokenRequest {
+            tenant_id: "t1".into(),
+            env: "prod".into(),
+            max_uses: 1,
+            ttl_secs: 3600,
+            created_by: "admin".into(),
+        };
+        let (token, record) = svc.create_enrollment_token(&good, 1000).unwrap();
+        assert_eq!(record.uses, 0);
+        assert_eq!(record.created_by, "admin");
+
+        // The minted token enrolls a new agent through the normal path.
+        svc.enroll(&req(&token, "A2"), 1001).unwrap();
+        let san2 = pki::agent_san_uri("safe-endpoint.local", "t1", "A2");
+        assert_eq!(
+            svc.authenticate_client(Some(&san2)).unwrap().agent_id,
+            "A2"
+        );
+
+        // Revocation cuts the agent off: auth, dispatch, renew all refuse.
+        svc.revoke_agent("A2").unwrap();
+        assert!(svc.authenticate_client(Some(&san2)).is_err());
+        assert!(svc
+            .enqueue_job("A2", envelope_for("job-r1"))
+            .is_err());
+        assert!(svc.revoke_agent("NOPE").is_err());
+
+        // The admin listing reflects both agents and the revocation.
+        let agents = svc.list_agents();
+        assert_eq!(agents.len(), 2);
+        assert!(agents.iter().any(|a| a.agent_id == "A2" && a.revoked));
+        assert!(agents.iter().any(|a| a.agent_id == "A1" && !a.revoked));
     }
 
     // ---- §13 audit upload ----

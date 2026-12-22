@@ -684,6 +684,28 @@ pub struct DispatchRequest {
     pub envelope: Envelope,
 }
 
+/// `POST /admin/enrollment-tokens` (ingest control plane): mint a single-use
+/// class enrollment token. `created_by` is stamped by the API from the
+/// authenticated principal — ingest trusts the control-plane channel, not
+/// the field, for authorization.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminTokenRequest {
+    pub tenant_id: String,
+    pub env: String,
+    pub max_uses: u32,
+    /// Token lifetime in seconds from creation.
+    pub ttl_secs: i64,
+    pub created_by: String,
+}
+
+/// `POST /admin/agents/revoke` (ingest control plane).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminRevokeRequest {
+    pub agent_id: String,
+}
+
 /// `POST /enroll` response: enrollment record plus the issued client cert
 /// chain (leaf + CA) in PEM. (The request type is `pki::EnrollmentRequest`,
 /// which is already the shared wire shape.)

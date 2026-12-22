@@ -58,23 +58,25 @@ pub struct DaemonConfig {
     /// Interval between module rollout checks. Required when `targets_url`
     /// is set; ignored otherwise.
     pub update_interval: Option<Duration>,
+    /// Base URL serving the signed trust docs (`root.json`,
+    /// `policy.signed.json`, `approvers.signed.json`) for live trust/policy
+    /// refresh (§6.3). `None` disables refresh — bootstrap files only.
+    pub trust_url: Option<String>,
+    /// Interval between trust-material refresh checks. Required when
+    /// `trust_url` is set; ignored otherwise.
+    pub trust_interval: Option<Duration>,
 }
 
 /// Material shared between the acceptance processor and the executor.
 pub struct DaemonMaterial {
     pub processor: Processor,
     /// A second `Trust` view for actions that verify signed artifacts
-    /// (`deploy_upatch`). Built from the same root; rotation updates both on
-    /// the next restart (live rotation is a later phase).
+    /// (`deploy_upatch`). Kept in lockstep with the processor's trust on
+    /// refresh.
     pub trust: Trust,
     pub policy: PolicyBundle,
-}
-
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
-    let raw = std::fs::read(path)
-        .map_err(|e| std::io::Error::new(e.kind(), format!("read {}: {e}", path.display())))?;
-    serde_json::from_slice(&raw)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+    /// Applied approver set — tracked for version-monotonic refresh (§6.3).
+    pub approvers: ApproverSet,
 }
 
 fn now() -> i64 {
@@ -117,21 +119,20 @@ pub fn load_material(cfg: &DaemonConfig) -> std::io::Result<DaemonMaterial> {
         .map_err(|e| std::io::Error::other(format!("identity: {e}")))?;
     let agent_id = crate::agent_id(&identity.public_key());
 
-    let root_signed: SignedMetadata = read_json(&cfg.trust_path)?;
     let now = now();
-    let trust = Trust::new(&root_signed, now)
-        .map_err(|e| std::io::Error::other(format!("trust bootstrap: {e}")))?;
-    let trust_exec = Trust::new(&root_signed, now)
-        .map_err(|e| std::io::Error::other(format!("trust bootstrap: {e}")))?;
-
-    let policy_signed: SignedMetadata = read_json(&cfg.policy_path)?;
-    let policy = trust
-        .policy_bundle(&policy_signed)
-        .map_err(|e| std::io::Error::other(format!("policy verify: {e}")))?;
-    let approvers_signed: SignedMetadata = read_json(&cfg.approvers_path)?;
-    let approver_set: ApproverSet = trust
-        .approver_set(&approvers_signed)
-        .map_err(|e| std::io::Error::other(format!("approver set verify: {e}")))?;
+    // Per-document candidate selection: bootstrap files compete with docs
+    // persisted by earlier refreshes under `{state_dir}/trust/`; the
+    // highest-version candidate that verifies wins, so a restart never
+    // downgrades trust material (§6.3 rollback protection).
+    let (trust, policy, approver_set, _docs) = crate::trustrefresh::load_applied(
+        &cfg.trust_path,
+        &cfg.policy_path,
+        &cfg.approvers_path,
+        &cfg.state_dir.join("trust"),
+        now,
+    )
+    .map_err(|e| std::io::Error::other(format!("trust material: {e}")))?;
+    let trust_exec = trust.clone();
 
     let env = cfg.env.clone().unwrap_or_else(|| policy.env.clone());
     let config = AgentConfig {
@@ -143,11 +144,19 @@ pub fn load_material(cfg: &DaemonConfig) -> std::io::Result<DaemonMaterial> {
     std::fs::create_dir_all(&state)?;
     let seen = SeenSet::open(state.join("seen.json"))?;
     let audit = AuditLog::open(state.join("audit.log"), config.agent_id.clone(), identity)?;
-    let processor = Processor::new(config, trust, policy.clone(), approver_set, seen, audit);
+    let processor = Processor::new(
+        config,
+        trust,
+        policy.clone(),
+        approver_set.clone(),
+        seen,
+        audit,
+    );
     Ok(DaemonMaterial {
         processor,
         trust: trust_exec,
         policy,
+        approvers: approver_set,
     })
 }
 
@@ -308,6 +317,10 @@ pub struct Daemon {
     /// `last_update_check` — the two updaters share the interval but must not
     /// starve each other.
     last_self_update_check: i64,
+    /// Trust/policy refresh poller (§6.3); `None` when `trust_url` unset.
+    trust_refresher: Option<crate::trustrefresh::TrustRefresher>,
+    /// Unix time of the last trust-material refresh check (0 = never).
+    last_trust_check: i64,
 }
 
 impl Daemon {
@@ -341,6 +354,10 @@ impl Daemon {
         } else {
             None
         };
+        let trust_refresher = cfg
+            .trust_url
+            .as_ref()
+            .map(|url| crate::trustrefresh::TrustRefresher::new(&cfg.state_dir, url));
         Ok(Self {
             material,
             client,
@@ -355,6 +372,8 @@ impl Daemon {
             exit_requested: false,
             last_update_check: 0,
             last_self_update_check: 0,
+            trust_refresher,
+            last_trust_check: 0,
         })
     }
 
@@ -442,6 +461,7 @@ impl Daemon {
         self.maybe_report_inventory().await;
         self.maybe_update_modules().await;
         self.maybe_self_update().await;
+        self.maybe_refresh_trust().await;
         Ok(handled)
     }
 
@@ -509,6 +529,121 @@ impl Daemon {
             Ok(crate::selfupdate::SelfUpdateOutcome::Continue) => {}
             Err(e) => eprintln!("[agent] self-update check: {e}"),
         }
+    }
+
+    /// §6.3 live trust refresh: on `trust_interval`, fetch the signed
+    /// root/policy/approver-set docs, verify them under the current trust
+    /// (root rotation goes through `Trust::accept_root_update` — strictly
+    /// higher version, old-root authorization, new-root self-consistency),
+    /// adopt only strictly-newer versions, persist adopted docs under
+    /// `{state_dir}/trust/`, and hot-swap the processor's material. A
+    /// replayed or downgraded document is ignored; a forged one fails
+    /// verification. Failures are logged and retried — never fatal.
+    async fn maybe_refresh_trust(&mut self) {
+        let (Some(refresher), Some(interval)) = (&self.trust_refresher, self.cfg.trust_interval)
+        else {
+            return;
+        };
+        let now = now();
+        if now.saturating_sub(self.last_trust_check) < interval.as_secs().max(1) as i64 {
+            return;
+        }
+        self.last_trust_check = now;
+        let docs = match refresher.fetch().await {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("[agent] trust refresh fetch: {e}");
+                return;
+            }
+        };
+
+        let mut trust = self.material.trust.clone();
+        let mut changed = false;
+
+        // Root first: policy/approvers below verify under the resulting trust.
+        if let Ok(root_meta) = docs.root.parse::<trust::RootMetadata>() {
+            if root_meta.version > trust.root().version {
+                let mut candidate = trust.clone();
+                match candidate.accept_root_update(&docs.root, now) {
+                    Ok(()) => {
+                        trust = candidate;
+                        changed = true;
+                        if let Err(e) = refresher.persist_doc("root.json", &docs.root) {
+                            eprintln!("[agent] trust refresh persist root: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("[agent] trust refresh: root update rejected: {e}"),
+                }
+            }
+        }
+
+        let mut policy = self.material.policy.clone();
+        match trust.policy_bundle(&docs.policy) {
+            Ok(p) if p.version > policy.version => {
+                policy = p;
+                changed = true;
+                if let Err(e) = refresher.persist_doc("policy.signed.json", &docs.policy) {
+                    eprintln!("[agent] trust refresh persist policy: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[agent] trust refresh: policy verify: {e}"),
+        }
+
+        let mut approvers = self.material.approvers.clone();
+        match trust.approver_set(&docs.approvers) {
+            Ok(a) if a.version > approvers.version => {
+                approvers = a;
+                changed = true;
+                if let Err(e) = refresher.persist_doc("approvers.signed.json", &docs.approvers) {
+                    eprintln!("[agent] trust refresh persist approvers: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[agent] trust refresh: approver set verify: {e}"),
+        }
+
+        if !changed {
+            return;
+        }
+        eprintln!(
+            "[agent] trust material refreshed (root v{} policy v{} approvers v{})",
+            trust.root().version,
+            policy.version,
+            approvers.version
+        );
+        self.material.processor.update_material(
+            trust.clone(),
+            policy.clone(),
+            approvers.clone(),
+        );
+        self.material.trust = trust.clone();
+        self.material.policy = policy;
+        self.material.approvers = approvers;
+        // Rollout updaters hold their own Trust view for verifying signed
+        // targets/artifacts — rebuild them on rotation so they never verify
+        // against a stale root.
+        let agent_id = self.material.processor.config().agent_id.clone();
+        self.updater = self.cfg.targets_url.as_ref().map(|url| {
+            crate::updater::ModuleUpdater::new(
+                trust.clone(),
+                agent_id.clone(),
+                &self.cfg.state_dir,
+                url,
+            )
+        });
+        self.self_updater = if std::env::var_os(crate::selfupdate::WORKER_ENV).is_some() {
+            self.cfg.targets_url.as_ref().map(|url| {
+                crate::selfupdate::SelfUpdater::new(
+                    trust.clone(),
+                    agent_id,
+                    &self.cfg.state_dir,
+                    url,
+                )
+            })
+        } else {
+            None
+        };
     }
 
     /// §12 scheduled telemetry: on `inventory_interval`, collect the host

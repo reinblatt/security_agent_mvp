@@ -261,6 +261,12 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/vuln/status", get(crate::ui::api_vuln_status))
         .route("/api/policy", get(crate::ui::api_policy))
         .route("/api/inventory", get(crate::ui::api_inventory))
+        // Admin paths (§8): proxied to ingest's mTLS control plane. RBAC:
+        // TokensCreate for enrollment tokens, AgentsReset for agent
+        // revocation/listing.
+        .route("/api/admin/enrollment-tokens", post(admin_create_token))
+        .route("/api/admin/agents", get(admin_agents))
+        .route("/api/admin/agents/revoke", post(admin_revoke_agent))
         .route("/ui/inventory", get(crate::ui::ui_inventory))
         .route("/ui/inventory/{agent}", get(crate::ui::ui_inventory_agent))
         .route("/vuln/assess", post(vuln_assess))
@@ -834,6 +840,136 @@ async fn dispatch_via_ingest(
         return Err(HttpError::Upstream(format!("dispatch failed: {}", text)));
     }
     Ok(())
+}
+
+// -- admin: enrollment tokens + agent revocation, proxied to ingest's
+// mTLS control-plane listener (same channel as /dispatch). --
+
+/// Base URL of ingest's mTLS listener, derived from the inventory upstream.
+fn ingest_admin_base(state: &ApiState) -> Result<String, HttpError> {
+    let up = state
+        .ingest_inventory
+        .as_ref()
+        .ok_or_else(|| HttpError::Upstream("ingest upstream not configured".into()))?;
+    up.url
+        .strip_suffix("/inventory")
+        .map(str::to_string)
+        .ok_or_else(|| {
+            HttpError::Upstream("ingest inventory URL must end in /inventory".into())
+        })
+}
+
+async fn ingest_admin(
+    state: &ApiState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&impl Serialize>,
+) -> Result<serde_json::Value, HttpError> {
+    let base = ingest_admin_base(state)?;
+    let up = state.ingest_inventory.as_ref().expect("checked above");
+    let mut req = up.client.request(method, format!("{base}{path}"));
+    if let Some(b) = body {
+        req = req.json(b);
+    }
+    let resp = req.send().await.map_err(|e| HttpError::Upstream(e.to_string()))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(HttpError::Upstream(format!("ingest {path}: {status} {text}")));
+    }
+    serde_json::from_str(&text).map_err(|e| HttpError::Upstream(e.to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminTokenBody {
+    tenant_id: String,
+    env: String,
+    #[serde(default = "default_max_uses")]
+    max_uses: u32,
+    #[serde(default = "default_ttl_secs")]
+    ttl_secs: i64,
+}
+
+fn default_max_uses() -> u32 {
+    1
+}
+fn default_ttl_secs() -> i64 {
+    24 * 3600
+}
+
+/// `POST /api/admin/enrollment-tokens` — mint an enrollment token. Requires
+/// `TokensCreate`; the token's tenant must match the caller's tenant scope.
+/// The plaintext token is returned once in the response.
+async fn admin_create_token(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+    Json(body): Json<AdminTokenBody>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let (p, tenant) = browser_context(&headers, &state, &params)?;
+    state.service.authorize(&p, &Permission::TokensCreate)?;
+    if body.tenant_id != tenant {
+        return Err(HttpError::Api(ApiError::Rbac(
+            crate::RbacError::Denied,
+        )));
+    }
+    let req = proto::AdminTokenRequest {
+        tenant_id: body.tenant_id,
+        env: body.env,
+        max_uses: body.max_uses,
+        ttl_secs: body.ttl_secs,
+        created_by: p.id,
+    };
+    let out = ingest_admin(
+        &state,
+        reqwest::Method::POST,
+        "/admin/enrollment-tokens",
+        Some(&req),
+    )
+    .await?;
+    Ok(Json(out))
+}
+
+/// `GET /api/admin/agents` — enrolled agent records (no secrets).
+async fn admin_agents(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let (p, _tenant) = browser_context(&headers, &state, &params)?;
+    state.service.authorize(&p, &Permission::AgentsReset)?;
+    let out = ingest_admin(&state, reqwest::Method::GET, "/admin/agents", None::<&()>).await?;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminRevokeBody {
+    agent_id: String,
+}
+
+/// `POST /api/admin/agents/revoke` — revoke an agent (§8 kill switch).
+/// Requires `AgentsReset`.
+async fn admin_revoke_agent(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+    Json(body): Json<AdminRevokeBody>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let (p, _tenant) = browser_context(&headers, &state, &params)?;
+    state.service.authorize(&p, &Permission::AgentsReset)?;
+    let req = proto::AdminRevokeRequest {
+        agent_id: body.agent_id,
+    };
+    let out = ingest_admin(
+        &state,
+        reqwest::Method::POST,
+        "/admin/agents/revoke",
+        Some(&req),
+    )
+    .await?;
+    Ok(Json(out))
 }
 
 /// Expose the typed parameter shape for read-only tools in the catalog.

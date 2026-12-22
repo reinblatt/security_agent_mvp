@@ -198,6 +198,25 @@ fn run_daemon(args: &[String]) -> ExitCode {
             }
             (None, None) => None,
         },
+        trust_url: arg_value(args, "--trust-url"),
+        trust_interval: match (
+            arg_value(args, "--trust-url"),
+            arg_value(args, "--trust-secs"),
+        ) {
+            (Some(_), Some(s)) => match s.parse::<u64>() {
+                Ok(n) if n > 0 => Some(std::time::Duration::from_secs(n)),
+                _ => {
+                    eprintln!("--trust-secs must be a positive integer");
+                    return ExitCode::from(2);
+                }
+            },
+            (Some(_), None) => Some(std::time::Duration::from_secs(300)),
+            (None, Some(_)) => {
+                eprintln!("--trust-secs requires --trust-url");
+                return ExitCode::from(2);
+            }
+            (None, None) => None,
+        },
     };
 
     // §11 self-update: `agent run` is the supervisor (PID 1 of the agent

@@ -178,6 +178,15 @@ async fn main() -> ExitCode {
             .grant(alice.clone(), Permission::VulnDataEdit)
             .await
             .unwrap();
+        // Admin paths (§8): enrollment tokens, agent revocation, trust/policy
+        // publication. Lab grants them to the human approver identity.
+        for perm in [
+            Permission::TokensCreate,
+            Permission::AgentsReset,
+            Permission::PolicyEdit,
+        ] {
+            service.grant(alice.clone(), perm).await.unwrap();
+        }
     }
 
     if let Some(keys) = &api_keys {

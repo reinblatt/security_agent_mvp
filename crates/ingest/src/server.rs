@@ -156,6 +156,9 @@ fn router(shared: Shared) -> Router {
         .route("/module-stats", get(h_module_stats))
         .route("/audit", get(h_audit))
         .route("/admin/restart", post(h_admin_restart))
+        .route("/admin/enrollment-tokens", post(h_admin_tokens))
+        .route("/admin/agents", get(h_admin_agents))
+        .route("/admin/agents/revoke", post(h_admin_revoke))
         .route("/agent/inventory", post(h_agent_inventory))
         .route("/agent/result", post(h_agent_result))
         .route("/agent/audit", post(h_agent_audit))
@@ -313,6 +316,51 @@ async fn h_admin_restart(
         std::process::exit(0);
     });
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// `POST /admin/enrollment-tokens`: mint an enrollment token (control-plane
+/// only). Returns the plaintext token once plus its stored record.
+async fn h_admin_tokens(
+    State(shared): State<Shared>,
+    Extension(peer): Extension<PeerSan>,
+    Json(req): Json<proto::AdminTokenRequest>,
+) -> Result<Json<serde_json::Value>, Err> {
+    if !is_control_plane(&shared, &peer) {
+        return Err(forbidden());
+    }
+    let mut svc = shared.svc.lock().await;
+    let (token, record) = svc.create_enrollment_token(&req, now_unix()).map_err(err)?;
+    Ok(Json(serde_json::json!({
+        "token": token,
+        "record": record,
+    })))
+}
+
+/// `GET /admin/agents`: enrollment records (control-plane only).
+async fn h_admin_agents(
+    State(shared): State<Shared>,
+    Extension(peer): Extension<PeerSan>,
+) -> Result<Json<Vec<pki::EnrollmentRecord>>, Err> {
+    if !is_control_plane(&shared, &peer) {
+        return Err(forbidden());
+    }
+    let svc = shared.svc.lock().await;
+    Ok(Json(svc.list_agents()))
+}
+
+/// `POST /admin/agents/revoke`: revoke an agent (control-plane only).
+async fn h_admin_revoke(
+    State(shared): State<Shared>,
+    Extension(peer): Extension<PeerSan>,
+    Json(req): Json<proto::AdminRevokeRequest>,
+) -> Result<Json<serde_json::Value>, Err> {
+    if !is_control_plane(&shared, &peer) {
+        return Err(forbidden());
+    }
+    let mut svc = shared.svc.lock().await;
+    svc.revoke_agent(&req.agent_id)
+        .map(|_| Json(serde_json::json!({ "ok": true })))
+        .map_err(err)
 }
 
 // -- agent routes: identity comes only from the verified client-cert SAN --

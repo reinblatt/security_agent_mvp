@@ -14,6 +14,7 @@ pub mod identity;
 pub mod seen;
 pub mod selfupdate;
 pub mod transport;
+pub mod trustrefresh;
 pub mod updater;
 pub mod updates;
 
@@ -102,6 +103,20 @@ impl Processor {
 
     pub fn audit(&self) -> &AuditLog {
         &self.audit
+    }
+
+    /// Swap in refreshed trust material (§6.3 live rotation). The caller must
+    /// have already verified the new root/policy/approver set — this method
+    /// performs no checks of its own.
+    pub fn update_material(
+        &mut self,
+        trust: Trust,
+        policy: PolicyBundle,
+        approver_set: ApproverSet,
+    ) {
+        self.trust = trust;
+        self.policy = policy;
+        self.approver_set = approver_set;
     }
 
     /// Run acceptance, persist the seen-set on success, and audit the decision.
