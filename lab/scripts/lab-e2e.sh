@@ -805,10 +805,13 @@ echo "$HTTP" | grep -q '"jobs"' \
   && fail "revoked agent still authenticated over mTLS" \
   || pass "revoked agent gets nothing (mTLS auth refused)"
 
+# A well-formed renew (real CSR) must still be refused — revocation is
+# checked before any cert is issued.
 RENEW_CODE=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$LAB/pki/ca.pem" \
   --cert "$TMP/adm-leaf.pem" --key "$TMP/adm.key" \
   -X POST "https://${INGEST_HOST}:${MTLS_PORT}/agent/renew" \
-  -H 'content-type: application/json' -d '{}')
+  -H 'content-type: application/json' \
+  -d "$(jq -n --arg csr "$(cat "$TMP/adm.csr")" '{csr_pem:$csr}')")
 [ "$RENEW_CODE" = "401" ] && pass "revoked agent cannot renew (HTTP $RENEW_CODE)" \
   || fail "revoked agent renew got HTTP $RENEW_CODE"
 
@@ -835,6 +838,8 @@ keyctl sign-metadata --key "$POLICY_KEY" --role policy \
 cp "$LAB/trust/root.json" /trust/root.json
 cp "$LAB/trust/approvers.signed.json" /trust/approvers.signed.json
 cp "$TMP/policy-v2.signed.json" /trust/policy.signed.json
+# keyctl writes 0600; the mirror's nginx worker needs read access.
+chmod 644 /trust/*.json
 
 policy_version() { # $1 = state volume mount (/enrollstate or /agentstate)
   jq -r '.payload' "$1/trust/policy.signed.json" 2>/dev/null | base64 -d 2>/dev/null \
@@ -854,6 +859,7 @@ done
 # Rollback protection: republish the ORIGINAL v1 doc — a replay must not
 # downgrade the applied v2 on either agent.
 cp "$LAB/trust/policy.signed.json" /trust/policy.signed.json
+chmod 644 /trust/policy.signed.json
 sleep 12
 [ "$(policy_version /enrollstate)" = "2" ] && [ "$(policy_version /agentstate)" = "2" ] \
   && pass "replayed policy v1 rejected — no downgrade" \
@@ -864,12 +870,14 @@ jq '.version = 3' "$TMP/policy-payload.json" > "$TMP/policy-v3.json"
 keyctl sign-metadata --key "$LAB/trust/keys/module-signer.json" --role policy \
   --in "$TMP/policy-v3.json" --out "$TMP/policy-v3-evil.signed.json"
 cp "$TMP/policy-v3-evil.signed.json" /trust/policy.signed.json
+chmod 644 /trust/policy.signed.json
 sleep 12
 [ "$(policy_version /enrollstate)" = "2" ] && [ "$(policy_version /agentstate)" = "2" ] \
   && pass "wrong-key policy v3 rejected — signature verification holds" \
   || fail "forged policy adopted (enroll=$(policy_version /enrollstate) staging=$(policy_version /agentstate))"
 # Restore the good v2 doc so later sections see a consistent mirror state.
 cp "$TMP/policy-v2.signed.json" /trust/policy.signed.json
+chmod 644 /trust/policy.signed.json
 
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim

@@ -198,6 +198,18 @@ test counts.
       - [x] Lab compromised-control-plane drill: a signer-produced mutating envelope
         with no approvals was dispatched directly to ingest and agent result was
         recorded as refused
+      - [x] Admin control path — API routes `POST /api/admin/enrollment-tokens`
+        (RBAC `tokens.create`, tenant-scoped), `GET /api/admin/agents`,
+        `POST /api/admin/agents/revoke` proxy to ingest's control-plane mTLS
+        listener; revocation immediately refuses auth/dispatch/renew and
+        purges the agent's pending queue. Lab e2e: unauth/AI/cross-tenant
+        refusals, token→enroll→revoke→"gets nothing" kill switch
+      - [x] Live trust/policy refresh (§6.3) — agent `--trust-url`/`--trust-secs`
+        polls signed root/policy/approver docs, verifies under current trust,
+        adopts only strictly-newer versions (root via `accept_root_update`),
+        persists applied docs under `{state_dir}/trust/`, hot-swaps processor
+        material and rebuilds rollout updaters. Lab e2e proves adoption,
+        replayed-doc downgrade rejection, and wrong-key forgery rejection
 - [~] Actions
   - [~] Diagnose planted fault: one failed-unit fault verified on Debian 12;
     remaining `lab/faults/` scenarios not yet authored

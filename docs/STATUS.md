@@ -93,6 +93,18 @@ a feature is only listed as done when an automated test exercises it.
   per-(agent,module,version) counters at control-plane-mTLS-gated
   `GET /module-stats` for the canary error-rate halt decision). Per-module
   state persists in `{state_dir}/modules/`.
+- Live trust/policy refresh (§6.3, `trustrefresh.rs`, daemon `--trust-url` /
+  `--trust-secs`): polls the signed `root.json` / `policy.signed.json` /
+  `approvers.signed.json` docs, verifies each under current trust, and adopts
+  only strictly-newer versions — root rotation goes through
+  `Trust::accept_root_update` (old-root threshold + new-root self-consistency).
+  Replays/downgrades/forgeries are ignored; adopted docs persist under
+  `{state_dir}/trust/` so restarts resume at newest verified material, and
+  `load_applied` picks the highest-version *verifying* candidate across
+  bootstrap + persisted docs. The processor hot-swaps trust/policy/approver
+  set and both rollout updaters are rebuilt on rotation; the replay seen-set
+  and audit chain are untouched. Lab e2e proves adoption, replay rejection,
+  and wrong-key rejection live.
 - `.status` CLI: `agent id`, `agent verify`.
 - Daemon (`daemon` subcommand): mTLS poll loop with cert auto-renewal
   (`/agent/renew` at 2/3 lifetime, failure backoff), audit upload cursor,
@@ -217,11 +229,18 @@ rust:1.85 to rust:1-bookworm (workspace requires ≥1.86).
   query fallback. `/ui/inventory` (+ per-agent detail) proxies ingest's
   `GET /inventory` snapshot feed via `INGEST_INVENTORY_URL` +
   `INGEST_TLS_CA`/`INGEST_TLS_CERT`/`INGEST_TLS_KEY` (control-plane mTLS).
+- Admin surface (§8 kill switch, §6.3 distribution): `POST
+  /api/admin/enrollment-tokens` (RBAC `tokens.create`, tenant-scoped),
+  `GET /api/admin/agents` (tenant-scoped listing incl. `revoked` flag),
+  `POST /api/admin/agents/revoke` (RBAC `agents.reset`). These proxy to
+  ingest's control-plane mTLS routes — the API never touches the store
+  directly. Lab e2e proves: unauthenticated/AI-principal/cross-tenant
+  refusals, token→enroll→revoke→"gets nothing" end-to-end.
 - Tests: 56 lib tests, including HTTP coverage for ingestion authz,
   validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
 the `/ui` + `/api` read surface.
 
-Total workspace tests: **217** (`cargo test --workspace`).
+Total workspace tests: **229** (`cargo test --workspace`).
 
 ### `pki` — enrollment tokens and SPIFFE identity (§7, §8)
 - Random 32-byte tokens stored/compared as SHA-256; single-use, expiring,
@@ -287,6 +306,13 @@ Total workspace tests: **217** (`cargo test --workspace`).
   O(state size); a normalized schema is production hardening. The Postgres
   writer holds one connection and does not reconnect on outage — a database
   restart requires an ingest restart.
+- Admin routes on the control-plane mTLS listener (§8): `POST
+  /admin/enrollment-tokens` (tenant/env/max_uses/ttl → single-use hashed
+  token), `GET /admin/agents` (tenant-scoped enrollment listing),
+  `POST /admin/agents/revoke` (sets `revoked`; auth/dispatch/renew all refuse
+  immediately, and the agent is dequeued from pending job bindings). Every
+  mutation write-throughs persistence. `renew` checks revocation before body
+  validation so a revoked agent gets 401 regardless of request shape.
 - Tests: 18 lib (incl. audit chain/tamper/binding, inventory snapshots,
   telemetry pushes, state-dir restart roundtrip) + 3 transport handshake +
   2 HTTP integration.

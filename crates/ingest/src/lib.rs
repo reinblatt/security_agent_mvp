@@ -611,6 +611,16 @@ impl IngestService {
         if !self.store.reset_agent(agent_id) {
             return Err(IngestError::BadRequest("unknown agent"));
         }
+        // Drop pending envelopes queued for the revoked agent — it can never
+        // authenticate to collect them, so they'd linger in the queue (and
+        // in job_agents) forever otherwise.
+        if let Some(queue) = self.jobs.remove(agent_id) {
+            for env in &queue {
+                if let Ok(body) = env.job_body() {
+                    self.job_agents.remove(&body.job_id);
+                }
+            }
+        }
         self.persist()?;
         Ok(())
     }
@@ -671,15 +681,17 @@ impl IngestService {
     ) -> Result<RenewResponse, IngestError> {
         let san = client_san_uri.ok_or(IngestError::Unauthenticated)?;
         let id = parse_agent_san_uri(san)?;
-        if req.csr_pem.is_empty() {
-            return Err(IngestError::BadRequest("missing csr"));
-        }
+        // Authorization before input validation: a revoked/unknown agent gets
+        // 401 regardless of body shape.
         let agent = self
             .store
             .get_agent(&id.agent_id)
             .ok_or(IngestError::Unauthenticated)?;
         if agent.tenant_id != id.tenant_id || agent.revoked {
             return Err(IngestError::Unauthenticated);
+        }
+        if req.csr_pem.is_empty() {
+            return Err(IngestError::BadRequest("missing csr"));
         }
         let serial_num = self.alloc_serial();
         let serial_hex = format!("{serial_num:016x}");
