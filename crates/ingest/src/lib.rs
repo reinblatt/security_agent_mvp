@@ -111,9 +111,10 @@ pub struct IngestService {
     /// the error-rate window, which only delays an automatic-halt decision —
     /// it can never fabricate health.
     module_stats: BTreeMap<(String, String, String), proto::ModuleStat>,
-    /// When set, every mutation write-throughs an atomic JSON snapshot here
-    /// (`persist.rs`). `None` keeps the service fully in-memory.
-    state_dir: Option<std::path::PathBuf>,
+    /// When set, every mutation write-throughs durable state (`persist.rs`):
+    /// either a `--state-dir` JSON snapshot or a `--database-url` Postgres
+    /// row. `None` keeps the service fully in-memory.
+    backend: Option<persist::Backend>,
 }
 
 /// Latest inventory report an agent posted (`/agent/result` for an
@@ -145,7 +146,7 @@ impl IngestService {
             audit_entries: BTreeMap::new(),
             inventory: BTreeMap::new(),
             module_stats: BTreeMap::new(),
-            state_dir: None,
+            backend: None,
         }
     }
 
@@ -154,20 +155,49 @@ impl IngestService {
     /// Call before bootstrap records are inserted so restored state is not
     /// clobbered; inserts after this point persist on top of it.
     pub fn set_state_dir(&mut self, dir: &std::path::Path) -> Result<(), IngestError> {
-        if let Some(state) =
-            persist::load(dir).map_err(|_| IngestError::BadRequest("state load failed"))?
-        {
-            self.store = state.store;
-            self.next_serial = state.next_serial;
-            self.jobs = state.jobs;
-            self.job_agents = state.job_agents;
-            self.results = state.results;
-            self.audit_heads = state.audit_heads;
-            self.audit_entries = state.audit_entries;
-            self.inventory = state.inventory;
+        if self.backend.is_some() {
+            return Err(IngestError::BadRequest("state backend already configured"));
         }
-        self.state_dir = Some(dir.to_path_buf());
+        let backend = persist::Backend::Dir(dir.to_path_buf());
+        if let Some(state) = backend
+            .load()
+            .map_err(|_| IngestError::BadRequest("state load failed"))?
+        {
+            self.restore(state);
+        }
+        self.backend = Some(backend);
         Ok(())
+    }
+
+    /// Enable durable state in Postgres (`--database-url`): same snapshot
+    /// semantics as [`IngestService::set_state_dir`] backed by the
+    /// `ingest_state` table. Mutually exclusive with `--state-dir`.
+    pub fn set_database_url(&mut self, url: &str) -> Result<(), IngestError> {
+        if self.backend.is_some() {
+            return Err(IngestError::BadRequest("state backend already configured"));
+        }
+        let pg = persist::PgWriter::connect(url)
+            .map_err(|_| IngestError::BadRequest("postgres connect failed"))?;
+        let backend = persist::Backend::Pg(pg);
+        if let Some(state) = backend
+            .load()
+            .map_err(|_| IngestError::BadRequest("state load failed"))?
+        {
+            self.restore(state);
+        }
+        self.backend = Some(backend);
+        Ok(())
+    }
+
+    fn restore(&mut self, state: persist::PersistedState) {
+        self.store = state.store;
+        self.next_serial = state.next_serial;
+        self.jobs = state.jobs;
+        self.job_agents = state.job_agents;
+        self.results = state.results;
+        self.audit_heads = state.audit_heads;
+        self.audit_entries = state.audit_entries;
+        self.inventory = state.inventory;
     }
 
     fn snapshot(&self) -> persist::PersistedState {
@@ -186,10 +216,11 @@ impl IngestService {
     /// Write-through persistence; fails closed so a durability error surfaces
     /// to the caller instead of silently dropping state.
     fn persist(&self) -> Result<(), IngestError> {
-        let Some(dir) = &self.state_dir else {
+        let Some(backend) = &self.backend else {
             return Ok(());
         };
-        persist::save(dir, &self.snapshot())
+        backend
+            .save(&self.snapshot())
             .map_err(|_| IngestError::BadRequest("state persist failed"))
     }
 
@@ -254,10 +285,14 @@ impl IngestService {
         if agent.revoked {
             return Err(IngestError::BadRequest("agent revoked"));
         }
-        if let Ok(body) = envelope.job_body() {
-            self.job_agents
-                .insert(body.job_id.clone(), agent_id.to_string());
-        }
+        // Delivery is at-least-once and acked by job_id (`record_result`), so
+        // every queued envelope must carry a parseable JobBody — otherwise it
+        // could never be acknowledged and would be redelivered forever.
+        let body = envelope
+            .job_body()
+            .map_err(|_| IngestError::BadRequest("unparseable job payload"))?;
+        self.job_agents
+            .insert(body.job_id.clone(), agent_id.to_string());
         self.jobs
             .entry(agent_id.to_string())
             .or_default()
@@ -266,15 +301,18 @@ impl IngestService {
         Ok(())
     }
 
-    /// Drain the pending queue for `agent_id` (delivery = dequeue).
-    pub fn pending_jobs(&mut self, agent_id: &str) -> Vec<Envelope> {
+    /// Pending envelopes for `agent_id`. Cloned, NOT drained: delivery is
+    /// at-least-once — envelopes leave the queue only when the agent's result
+    /// report is recorded (`record_result`), so a dropped response or agent
+    /// crash cannot lose a job.
+    pub fn pending_jobs(&self, agent_id: &str) -> Vec<Envelope> {
         self.jobs
-            .get_mut(agent_id)
-            .map(|q| q.drain(..).collect())
+            .get(agent_id)
+            .map(|q| q.iter().cloned().collect())
             .unwrap_or_default()
     }
 
-    pub fn jobs_response(&mut self, id: &AgentIdentity) -> AgentJobs {
+    pub fn jobs_response(&self, id: &AgentIdentity) -> AgentJobs {
         AgentJobs {
             agent_id: id.agent_id.clone(),
             tenant_id: id.tenant_id.clone(),
@@ -318,7 +356,30 @@ impl IngestService {
                 );
             }
         }
-        self.results.insert(report.job_id.clone(), report);
+        // Ack: the agent's result dequeues the envelope it answers (§11
+        // at-least-once). A redelivery after a lost result produces a
+        // replay-refusal carrying the same job_id, which acks here too.
+        if let Some(owner) = self.job_agents.get(&report.job_id) {
+            if let Some(q) = self.jobs.get_mut(owner) {
+                q.retain(|env| {
+                    env.job_body()
+                        .map(|b| b.job_id != report.job_id)
+                        .unwrap_or(true)
+                });
+            }
+        }
+        self.jobs.retain(|_, q| !q.is_empty());
+        // A replay-refusal must not overwrite the real terminal result: the
+        // agent may have executed the job, lost the response, and then
+        // refused the redelivery via its seen-set.
+        let replay_refusal = report.decision == "refused"
+            && self
+                .results
+                .get(&report.job_id)
+                .is_some_and(|prev| prev.decision != "refused");
+        if !replay_refusal {
+            self.results.insert(report.job_id.clone(), report);
+        }
         self.persist()?;
         Ok(())
     }
@@ -773,10 +834,10 @@ mod tests {
 
         let pending = svc.pending_jobs("A1");
         assert_eq!(pending.len(), 1);
-        // Drained: second poll is empty.
-        assert!(svc.pending_jobs("A1").is_empty());
+        // Not drained: redelivery until the agent's result acks the job.
+        assert_eq!(svc.pending_jobs("A1").len(), 1);
 
-        // Result from the owning agent is accepted.
+        // Result from the owning agent is accepted and acks the queue entry.
         svc.record_result(
             "A1",
             JobResultReport {
@@ -789,6 +850,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(svc.pending_jobs("A1").is_empty());
         assert_eq!(svc.result_for("job-1").unwrap().decision, "succeeded");
 
         // A different agent cannot report on A1's job.
@@ -1152,6 +1214,8 @@ mod tests {
                 },
             )
             .unwrap();
+            // A second job stays queued (delivered-but-unacked jobs persist).
+            svc.enqueue_job("A1", envelope_for("job-p2")).unwrap();
             svc.record_audit(
                 &id,
                 AuditUpload {
@@ -1162,9 +1226,8 @@ mod tests {
             .unwrap();
         }
 
-        // Phase 2 ("restart"): everything survives; the queued job is still
-        // pending (delivery drains are intentionally not persisted, giving
-        // at-least-once semantics — agents dedup via their seen-set).
+        // Phase 2 ("restart"): everything survives; the unacked job is still
+        // pending — at-least-once delivery redelivers it after restart.
         let mut svc = service_with_ca();
         svc.set_state_dir(dir.path()).unwrap();
         assert_eq!(svc.authenticate_client(Some(&san)).unwrap().agent_id, "A1");

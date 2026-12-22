@@ -183,12 +183,18 @@ test counts.
     - [x] Lab mutating MCP proposal, human approval, signer, and ingest dispatch
       - [x] Agent result and verified hybrid-signed audit-chain upload observed via
         control-plane-mTLS ingest read endpoints
-      - [x] Durable ingest result/audit persistence drill — `--state-dir`
-        write-through JSON snapshot (enrollment store, serial counter, job
-        queue, results, audit heads/entries, inventory); lab e2e restarts
-        ingest mid-run and verifies mTLS auth, results, audit entries, and
-        chain continuation all survive. File snapshot, not Postgres —
-        normalized schema is production hardening
+      - [x] Durable ingest result/audit persistence drill — `--database-url`
+        Postgres backend (`ingest_state` table; `--state-dir` JSON snapshot
+        retained for tests) covering the enrollment store, serial counter,
+        job queue, results, audit heads/entries, and inventory; lab e2e
+        restarts ingest mid-run and verifies mTLS auth, results, audit
+        entries, and chain continuation all survive Postgres
+      - [x] Ingest HTTP stack + job acks — hand-rolled server replaced by
+        axum/hyper (TLS 1.3 mTLS, 10s header-read + 30s request timeouts,
+        4 MiB body cap); jobs stay queued until the agent's result report
+        acks them (at-least-once — a dropped response or restart can no
+        longer lose a job); enqueue requires a parseable JobBody so every
+        queued job is acknowledgeable
       - [x] Lab compromised-control-plane drill: a signer-produced mutating envelope
         with no approvals was dispatched directly to ingest and agent result was
         recorded as refused

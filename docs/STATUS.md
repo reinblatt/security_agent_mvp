@@ -260,17 +260,33 @@ Total workspace tests: **217** (`cargo test --workspace`).
   results are retained per agent as inventory snapshots, exposed read-only via
   `GET /inventory` on the mTLS listener, gated to configured
   control-plane SPIFFE SANs (`--control-plane-san`).
-- Durability (`--state-dir`): every mutation write-throughs an atomic JSON
-  snapshot (`persist.rs`) covering the enrollment store, cert-serial counter,
-  pending job queue, results, audit heads/entries, and inventory snapshots.
+- HTTP stack: axum router over hyper HTTP/1.1 on rustls TLS 1.3 (both
+  listeners). The peer cert's SPIFFE SAN is extracted per connection and
+  injected as a request extension — agent routes authenticate it via the
+  enrollment store, control-plane routes require `--control-plane-san`
+  membership. Timeouts: 10s header-read, 30s per request, 4 MiB body cap.
+- Durability (`--state-dir` JSON snapshot or `--database-url` Postgres,
+  mutually exclusive): every mutation write-throughs the full
+  `PersistedState` — enrollment store, cert-serial counter, pending job
+  queue, results, audit heads/entries, and inventory snapshots. Postgres
+  writes go through a dedicated writer thread (sync service API unchanged);
+  the lab runs ingest on the shared `db` service's `ingest_state` table.
   Bootstrap token/agent files seed-if-absent so a restart cannot reset token
-  `uses` (replay) or clear a revocation/renewed serial. Job delivery is
-  at-least-once across restart (drains are not persisted; agents dedup via
-  seen-set). `module_stats` is deliberately excluded — a rolling health
-  window, not evidence. Lab e2e proves restart survival end-to-end via the
-  control-plane-mTLS `POST /admin/restart` shim + container restart policy.
-  Limitation: full-state JSON rewrite per mutation; production hardening is a
-  normalized Postgres schema like the API store.
+  `uses` (replay) or clear a revocation/renewed serial. `module_stats` is
+  deliberately excluded — a rolling health window, not evidence. Lab e2e
+  proves restart survival end-to-end via the control-plane-mTLS
+  `POST /admin/restart` shim + container restart policy, now against
+  Postgres.
+- Job delivery is at-least-once end-to-end: `GET /agent/jobs` clones the
+  queue without draining; an envelope is dequeued only when the agent's
+  result report is recorded (`record_result` acks by job_id). Enqueue
+  requires a parseable JobBody so every queued job is acknowledgeable.
+  Redelivery after a lost result produces a seen-set replay-refusal that
+  still acks; a replay-refusal never overwrites a real terminal result.
+  Limitation (documented MVP scope): full-state rewrite per mutation —
+  O(state size); a normalized schema is production hardening. The Postgres
+  writer holds one connection and does not reconnect on outage — a database
+  restart requires an ingest restart.
 - Tests: 18 lib (incl. audit chain/tamper/binding, inventory snapshots,
   telemetry pushes, state-dir restart roundtrip) + 3 transport handshake +
   2 HTTP integration.

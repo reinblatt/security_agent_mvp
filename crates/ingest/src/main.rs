@@ -20,7 +20,7 @@ fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] (--ca-url <url> --ca-tls-ca <pem> --ca-tls-cert <pem> --ca-tls-key <pem> | --ca-cert <pem> --ca-key <pem> --trust-domain <domain>) [--agent-cert-ttl-secs <n>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--control-plane-san <spiffe-uri>]... [--state-dir <dir>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] (--ca-url <url> --ca-tls-ca <pem> --ca-tls-cert <pem> --ca-tls-key <pem> | --ca-cert <pem> --ca-key <pem> --trust-domain <domain>) [--agent-cert-ttl-secs <n>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--control-plane-san <spiffe-uri>]... [--state-dir <dir> | --database-url <url>]");
     ExitCode::from(2)
 }
 
@@ -45,12 +45,27 @@ async fn main() -> ExitCode {
     let mut service = IngestService::new(trust_bundle);
     // Durable state must load before bootstrap inserts so the snapshot's
     // enrollment store is not clobbered; later inserts persist on top.
-    if let Some(dir) = arg_value(&args, "--state-dir") {
+    // --state-dir (JSON snapshot) and --database-url (Postgres) are
+    // mutually exclusive backends for the same PersistedState.
+    let state_dir = arg_value(&args, "--state-dir");
+    let database_url = arg_value(&args, "--database-url");
+    if state_dir.is_some() && database_url.is_some() {
+        eprintln!("--state-dir and --database-url are mutually exclusive");
+        return usage();
+    }
+    if let Some(dir) = state_dir {
         if let Err(e) = service.set_state_dir(std::path::Path::new(&dir)) {
             eprintln!("state dir {dir}: {e}");
             return ExitCode::FAILURE;
         }
         eprintln!("durable state dir: {dir}");
+    }
+    if let Some(url) = database_url {
+        if let Err(e) = service.set_database_url(&url) {
+            eprintln!("database url: {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("durable state: postgres");
     }
     // Repeatable: each file is {"token": "...", "record": {...}}; the record
     // (keyed by token hash) is what the store keeps.

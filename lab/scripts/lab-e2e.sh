@@ -90,7 +90,7 @@ AGENT_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '
 # The enroll listener no longer routes control-plane paths.
 ENROLL_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
   -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
-  -d '{"agent_id":"x","envelope":{}}' "https://${INGEST_HOST}:${ENROLL_PORT}/dispatch" 2>/dev/null)
+  -d '{"agent_id":"x","envelope":{"envelope_version":1,"payload":"e30=","signatures":[],"approvals":[]}}' "https://${INGEST_HOST}:${ENROLL_PORT}/dispatch" 2>/dev/null)
 # The real control-plane identity works.
 CP_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
   --cert "$LAB/control-plane/client.pem" --key "$LAB/control-plane/client.key" \

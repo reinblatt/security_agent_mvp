@@ -124,6 +124,8 @@ services:
         condition: service_completed_successfully
       ca:
         condition: service_started
+      db:
+        condition: service_healthy
     command:
       ["/usr/local/bin/ingest",
        "--enroll-addr", "0.0.0.0:9443",
@@ -144,12 +146,12 @@ services:
        "--bootstrap-token", "/lab/ingest/vm-token-2.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
        "--control-plane-san", "spiffe://safe-endpoint.local/service/control-plane",
-       "--state-dir", "/var/lib/safe-endpoint-ingest"]
+       # Durable state in Postgres (§8/§13): enrollment store, job queue,
+       # results, audit chain — survives the e2e restart drill. The API's
+       # database is reused; ingest owns only the ingest_state table.
+       "--database-url", "postgres://postgres:postgres@db:5432/safe_endpoint_api"]
     volumes:
       - labstate:/lab:ro
-      # Durable ingest state (§8/§13): enrollment store, job queue, results,
-      # audit chain — survives the e2e restart drill.
-      - ingeststate:/var/lib/safe-endpoint-ingest
     # mgmt so the api can reach the mTLS control-plane routes (/dispatch,
     # /inventory); agents for the mTLS/enroll listeners.
     networks: [agents, mgmt]
@@ -401,7 +403,6 @@ services:
 
 volumes:
   labstate:
-  ingeststate:
   agentstate:
   enrollstate:
   oidcstate:

@@ -307,7 +307,7 @@ async fn enroll_then_mtls_renew_and_jobs() {
         enroll_addr,
         noauth.clone(),
         "/dispatch",
-        "{\"agent_id\":\"AGENT1\",\"envelope\":{}}",
+        "{\"agent_id\":\"AGENT1\",\"envelope\":{\"envelope_version\":1,\"payload\":\"e30=\",\"signatures\":[],\"approvals\":[]}}",
     )
     .await;
     assert!(
@@ -422,9 +422,25 @@ async fn dispatch_flow_enabled() {
 
     // Dispatch requires the control-plane client identity on the mTLS
     // listener; the enroll listener does not route it at all.
+    // Dispatch requires a parseable JobBody payload (jobs are acked by
+    // job_id, so unparseable envelopes could never be acknowledged).
+    let job_body = serde_json::json!({
+        "job_id": "job-x",
+        "nonce": "n",
+        "tenant_id": "t1",
+        "agent_id": "AGENT1",
+        "action": "inventory",
+        "params": {},
+        "issued_at": 1,
+        "expires_at": 100,
+        "requested_by": {"kind": "system", "id": "s"},
+        "on_behalf_of": null,
+        "policy_version": 1,
+        "trust_version": 1
+    });
     let envelope = serde_json::json!({
         "envelope_version": 1,
-        "payload": "e30=",
+        "payload": proto::b64_encode(&serde_json::to_vec(&job_body).unwrap()),
         "signatures": [],
         "approvals": []
     });
@@ -450,10 +466,10 @@ async fn dispatch_flow_enabled() {
     assert!(resp.contains("\"jobs\":["), "{resp}");
     assert!(resp.contains("AGENT1"), "{resp}");
 
-    // Queue drained on delivery.
+    // At-least-once: the job stays queued until the agent's result acks it.
     let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
     assert!(status.contains("200"), "{status} {resp}");
-    assert!(resp.contains("\"jobs\":[]"), "{resp}");
+    assert!(resp.contains("\"jobs\":["), "{resp}");
 
     // Agent posts a result; accepted for the owning agent.
     let result_body = serde_json::json!({
@@ -466,6 +482,11 @@ async fn dispatch_flow_enabled() {
     let (status, resp) =
         http_post(mtls_addr, mtls_cfg.clone(), "/agent/result", &result_body).await;
     assert!(status.contains("200"), "{status} {resp}");
+
+    // The result acked the job: the queue is empty on the next poll.
+    let (status, resp) = http_get(mtls_addr, mtls_cfg.clone(), "/agent/jobs").await;
+    assert!(status.contains("200"), "{status} {resp}");
+    assert!(resp.contains("\"jobs\":[]"), "{resp}");
 
     // Control-plane reads work with the control-plane identity.
     let (status, resp) = http_get(mtls_addr, cp_cfg.clone(), "/results").await;
