@@ -116,6 +116,29 @@ services:
       - labstate:/lab:ro
     networks: [mgmt]
 
+  # ckptsvc (§13): the only holder of the audit-checkpoint role key. Ingest
+  # posts per-tenant audit commitments; ckptsvc signs and appends them to
+  # the checkpointstate volume, which the mirror serves read-only at
+  # /checkpoints/ for auditors. Mgmt network only.
+  ckpt:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      ["/usr/local/bin/ckptsvc",
+       "--addr", "0.0.0.0:9446",
+       "--cert", "/lab/pki/ckpt-server.pem",
+       "--key", "/lab/pki/ckpt-server.key",
+       "--client-ca", "/lab/pki/ca.pem",
+       "--key-file", "/lab/trust/keys/audit-checkpoint.json",
+       "--publish-dir", "/checkpoints",
+       "--client-san", "spiffe://safe-endpoint.local/service/ingest"]
+    volumes:
+      - labstate:/lab:ro
+      - checkpointstate:/checkpoints
+    networks: [mgmt]
+
   ingest:
     image: safe-endpoint-lab:local
     restart: unless-stopped
@@ -123,6 +146,8 @@ services:
       init:
         condition: service_completed_successfully
       ca:
+        condition: service_started
+      ckpt:
         condition: service_started
       db:
         condition: service_healthy
@@ -140,6 +165,13 @@ services:
        "--ca-tls-ca", "/lab/pki/ca.pem",
        "--ca-tls-cert", "/lab/pki/ingest-ca-client.pem",
        "--ca-tls-key", "/lab/pki/ingest-ca-client.key",
+       # §13 audit checkpoints: 20s cadence keeps the e2e bounded; the same
+       # ingest-ca-client identity authorizes against ckptsvc.
+       "--checkpoint-url", "https://ckpt:9446",
+       "--checkpoint-tls-ca", "/lab/pki/ca.pem",
+       "--checkpoint-tls-cert", "/lab/pki/ingest-ca-client.pem",
+       "--checkpoint-tls-key", "/lab/pki/ingest-ca-client.key",
+       "--checkpoint-secs", "20",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
        "--bootstrap-token", "/lab/ingest/enroll-token.json",
        "--bootstrap-token", "/lab/ingest/vm-token-1.json",
@@ -173,6 +205,8 @@ services:
       # Signed trust docs (root/policy/approvers) served for agent live
       # refresh (§6.3); test-runner publishes updates here.
       - truststate:/srv/trust:ro
+      # Signed audit checkpoints (§13) published by ckptsvc.
+      - checkpointstate:/srv/checkpoints:ro
       - ./mirror/default.conf:/etc/nginx/conf.d/default.conf:ro
 
   # Serves the OIDC JWKS document to api-oidc. The volume holds only the
@@ -379,6 +413,8 @@ services:
         condition: service_started
       ca:
         condition: service_started
+      ckpt:
+        condition: service_started
       api:
         condition: service_started
       signer:
@@ -419,6 +455,7 @@ volumes:
   oidcstate:
   targetsstate:
   truststate:
+  checkpointstate:
 
 networks:
   mgmt:

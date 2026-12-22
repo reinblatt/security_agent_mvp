@@ -646,9 +646,9 @@ impl IngestService {
         self.store.agents().cloned().collect()
     }
 
-    /// Enable §13 audit checkpoints via remote `ckptsvc` (`--checkpoint-url`
-    /// + `--checkpoint-tls-*`). The mTLS identity's SPIFFE SAN must be one of
-    /// ckptsvc's `--client-san` values.
+    /// Enable §13 audit checkpoints via remote `ckptsvc` (the
+    /// `--checkpoint-url` and `--checkpoint-tls-*` flags). The mTLS
+    /// identity's SPIFFE SAN must be one of ckptsvc's `--client-san` values.
     pub fn set_checkpoint_remote(
         &mut self,
         url: &str,
@@ -669,9 +669,6 @@ impl IngestService {
     /// no audit yet still get a checkpoint (empty commitment) so the hourly
     /// cadence proves liveness, not just activity.
     pub fn pending_checkpoints(&self) -> Vec<trust::AuditCheckpoint> {
-        let Some(_) = &self.checkpoint_client else {
-            return Vec::new();
-        };
         // tenant -> agent_ids (enrolled agents only; revoked agents' verified
         // history is still committed — revocation does not erase evidence).
         let mut tenants: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -706,32 +703,21 @@ impl IngestService {
     /// Record that a checkpoint was durably published for `tenant_id`
     /// (fresh sign or already-present version) and bump its version counter.
     pub fn checkpoint_posted(&mut self, tenant_id: &str) -> Result<(), IngestError> {
-        *self.checkpoint_versions.entry(tenant_id.to_string()).or_insert(0) += 1;
+        *self
+            .checkpoint_versions
+            .entry(tenant_id.to_string())
+            .or_insert(0) += 1;
         self.persist()?;
         Ok(())
     }
 
-    /// Post every pending checkpoint to ckptsvc. Returns the number
-    /// successfully published; failures are reported per-tenant and do not
-    /// bump that tenant's version (retried next tick).
-    pub fn run_checkpoint_cycle(&mut self) -> Result<usize, IngestError> {
-        let Some(client) = self.checkpoint_client.clone() else {
-            return Ok(0);
-        };
-        let pending = self.pending_checkpoints();
-        let mut posted = 0;
-        for cp in pending {
-            match client.post(&cp) {
-                Ok(_) => {
-                    self.checkpoint_posted(&cp.tenant_id)?;
-                    posted += 1;
-                }
-                Err(e) => eprintln!("[ingest] checkpoint {} v{}: {e}", cp.tenant_id, cp.version),
-            }
-        }
-        Ok(posted)
+    /// Clone of the configured ckptsvc client, for callers that must perform
+    /// the blocking POST outside the service lock (the checkpoint task in
+    /// `main.rs` snapshots pending work under a short lock, posts via
+    /// `spawn_blocking`, then marks versions posted under a second lock).
+    pub fn checkpoint_client(&self) -> Option<checkpoint::CheckpointClient> {
+        self.checkpoint_client.clone()
     }
-
 
     /// `/enroll` is served on a listener without client-cert auth but requires a
     /// valid one-time token. The agent_id must already be derived from the key
@@ -1377,6 +1363,43 @@ mod tests {
             err,
             IngestError::AuditRejected(audit::AuditReject::IdentityNotBound)
         ));
+    }
+
+    #[test]
+    fn checkpoint_versions_commit_audit_heads() {
+        let (mut svc, key, id) = audit_service();
+        // Enrolled tenant with no audit yet still gets an (empty) v1
+        // commitment — the cadence proves liveness, not just activity.
+        let cps = svc.pending_checkpoints();
+        assert_eq!(cps.len(), 1);
+        assert_eq!(cps[0].tenant_id, "t1");
+        assert_eq!(cps[0].version, 1);
+        assert!(cps[0].last_seq_per_agent.is_empty());
+
+        // After audit lands and v1 is marked posted, the next pending
+        // checkpoint is v2 and commits the agent's head.
+        let e1 = signed_audit_entry(&key, 1, AUDIT_GENESIS, "A1");
+        svc.record_audit(
+            &id,
+            AuditUpload {
+                agent_id: "A1".into(),
+                entries: vec![e1],
+            },
+        )
+        .unwrap();
+        svc.checkpoint_posted("t1").unwrap();
+        let cps = svc.pending_checkpoints();
+        assert_eq!(cps[0].version, 2);
+        assert_eq!(cps[0].last_seq_per_agent.get("A1"), Some(&1));
+        assert_ne!(
+            cps[0].merkle_root,
+            hex::encode(crypto::sha256(b"safe-endpoint/merkle/empty"))
+        );
+
+        // checkpoint_posted without a configured client still bumps the
+        // persisted counter (unit path; the task only calls it on success).
+        svc.checkpoint_posted("t1").unwrap();
+        assert_eq!(svc.pending_checkpoints()[0].version, 3);
     }
 
     #[test]

@@ -215,6 +215,53 @@ async fn main() -> ExitCode {
             control_plane_sans.len()
         );
     }
+    // §13 audit checkpoints: ingest computes per-tenant commitments and posts
+    // them to ckptsvc over mTLS; ckptsvc signs + appends to the publish store.
+    // --checkpoint-url requires the same style of client identity flags as
+    // --ca-url; --checkpoint-secs defaults to hourly when the URL is set.
+    let checkpoint_url = arg_value(&args, "--checkpoint-url");
+    let checkpoint_secs = match (
+        checkpoint_url.as_ref(),
+        arg_value(&args, "--checkpoint-secs"),
+    ) {
+        (Some(_), Some(s)) => match s.parse::<u64>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                eprintln!("--checkpoint-secs must be a positive integer");
+                return usage();
+            }
+        },
+        (Some(_), None) => 3600,
+        (None, Some(_)) => {
+            eprintln!("--checkpoint-secs requires --checkpoint-url");
+            return usage();
+        }
+        (None, None) => 0,
+    };
+    if let Some(url) = &checkpoint_url {
+        let (Some(ca_path), Some(cert_path), Some(key_path)) = (
+            arg_value(&args, "--checkpoint-tls-ca"),
+            arg_value(&args, "--checkpoint-tls-cert"),
+            arg_value(&args, "--checkpoint-tls-key"),
+        ) else {
+            eprintln!("--checkpoint-url requires --checkpoint-tls-ca/--checkpoint-tls-cert/--checkpoint-tls-key");
+            return usage();
+        };
+        let read = |p: &str| match std::fs::read(p) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("read {p}: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) =
+            service.set_checkpoint_remote(url, &read(&ca_path), &read(&cert_path), &read(&key_path))
+        {
+            eprintln!("checkpoint upstream: {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("audit checkpoints enabled: {url} every {checkpoint_secs}s");
+    }
     let server = IngestServer::new(service);
     let enroll_listener = match tokio::net::TcpListener::bind(&enroll_addr).await {
         Ok(l) => l,
@@ -249,9 +296,61 @@ async fn main() -> ExitCode {
     let enroll_task = tokio::spawn(async move { s1.serve_enroll(enroll_listener, tls1).await });
     let sans = control_plane_sans;
     let mtls_task = tokio::spawn(async move { s2.serve_mtls(mtls_listener, tls2, sans).await });
+    let checkpoint_task = if checkpoint_secs > 0 {
+        let svc = server.service.clone();
+        Some(tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(checkpoint_secs));
+            loop {
+                interval.tick().await;
+                // Short lock: snapshot the client + pending checkpoints, then
+                // release before any blocking HTTP so request handlers are
+                // never stalled behind a slow ckptsvc.
+                let (client, pending) = {
+                    let service = svc.lock().await;
+                    match service.checkpoint_client() {
+                        Some(c) => (c, service.pending_checkpoints()),
+                        None => continue,
+                    }
+                };
+                let mut outcomes = Vec::with_capacity(pending.len());
+                for cp in pending {
+                    let c = client.clone();
+                    let body = cp.clone();
+                    let r = tokio::task::spawn_blocking(move || c.post(&body)).await;
+                    outcomes.push((cp, r));
+                }
+                let mut service = svc.lock().await;
+                let mut posted = 0usize;
+                for (cp, r) in outcomes {
+                    match r {
+                        Ok(Ok(_)) => {
+                            if let Err(e) = service.checkpoint_posted(&cp.tenant_id) {
+                                eprintln!("[ingest] checkpoint persist: {e}");
+                            } else {
+                                posted += 1;
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            eprintln!("[ingest] checkpoint {} v{}: {e}", cp.tenant_id, cp.version)
+                        }
+                        Err(e) => eprintln!("[ingest] checkpoint task join: {e}"),
+                    }
+                }
+                if posted > 0 {
+                    eprintln!("[ingest] published {posted} audit checkpoint(s)");
+                }
+            }
+        }))
+    } else {
+        None
+    };
     tokio::select! {
         r = enroll_task => eprintln!("enroll listener exited: {r:?}"),
         r = mtls_task => eprintln!("mtls listener exited: {r:?}"),
+        r = async { checkpoint_task.unwrap().await }, if checkpoint_secs > 0 => {
+            eprintln!("checkpoint task exited: {r:?}")
+        }
     }
     ExitCode::FAILURE
 }

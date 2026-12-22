@@ -257,7 +257,7 @@ Total workspace tests: **229** (`cargo test --workspace`).
   Mgmt-network only; agents cannot reach it.
 - Tests: 1 lib (SAN gate + issuance binding).
 
-### `ckptsvc` — audit-checkpoint signing service (§13) — SCAFFOLDED, not yet wired
+### `ckptsvc` — audit-checkpoint signing service (§13)
 - The only holder of the `audit-checkpoint` role key. mTLS listener (TLS 1.3,
   client auth required); `POST /checkpoint` signs an `AuditCheckpoint`
   (tenant_id, version, last_seq_per_agent, merkle_root over agent head hashes)
@@ -266,14 +266,17 @@ Total workspace tests: **229** (`cargo test --workspace`).
   `{publish-dir}/{tenant}/{version}.json` — create-new, never overwrite, so
   the publish store is an append-only tamper-evidence anchor. Tenant ids are
   restricted to `[A-Za-z0-9_-]` (no path traversal).
-- NOT YET WIRED: ingest does not yet compute/post checkpoints (needs a
-  `--checkpoint-url` client + interval task + persisted per-tenant version
-  counter), the lab has no `ckpt` service/mirror route, and there is no
-  `keyctl checkpoint-verify` auditor tool. The threat-model claim "server
-  signs audit checkpoints" is implemented here but not yet exercised
-  end-to-end.
-- Tests: 1 lib (SAN gate, hybrid sig count, append-only conflict, tenant
-  traversal rejection).
+- Wired end-to-end: ingest posts per-tenant checkpoints on an interval
+  (`--checkpoint-url`, `--checkpoint-secs`, default 60s) via `checkpoint.rs`'s
+  `CkptClient` (reqwest mTLS); `checkpoint_versions` in `PersistedState`
+  survives restart so versions never regress. Signed checkpoints are published
+  to the mirror at `/checkpoints/{tenant}/{version}.json` for offline auditors,
+  and `keyctl checkpoint-verify` verifies them against `root.json`. Mgmt-network
+  only; agents cannot reach it.
+- Lab: `ckpt` service + `checkpointstate` volume, e2e probes cover the mTLS
+  SAN gate and signature verification + tamper rejection.
+- Tests: lib (SAN gate, hybrid sig count, append-only conflict, tenant
+  traversal rejection) + ingest `checkpoint_versions_commit_audit_heads`.
 
 ### `ingest` — mTLS server and agent-facing handlers (§7, §8)
 - TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth

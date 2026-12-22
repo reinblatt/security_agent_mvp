@@ -12,7 +12,7 @@ RUN rustup target add wasm32-unknown-unknown \
  && cargo build --release -p console --target wasm32-unknown-unknown \
  && cp target/wasm32-unknown-unknown/release/console.wasm crates/console/console.wasm
 # Build only the binaries needed for the lab.
-RUN cargo build --release -p api --features api/console-wasm -p ingest -p signer -p casvc -p keyctl -p agent
+RUN cargo build --release -p api --features api/console-wasm -p ingest -p signer -p casvc -p ckptsvc -p keyctl -p agent
 
 FROM debian:13.8-slim AS runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -23,6 +23,7 @@ COPY --from=builder /src/target/release/api /usr/local/bin/api
 COPY --from=builder /src/target/release/ingest /usr/local/bin/ingest
 COPY --from=builder /src/target/release/signer /usr/local/bin/signer
 COPY --from=builder /src/target/release/casvc /usr/local/bin/casvc
+COPY --from=builder /src/target/release/ckptsvc /usr/local/bin/ckptsvc
 COPY --from=builder /src/target/release/keyctl /usr/local/bin/keyctl
 COPY --from=builder /src/target/release/agent /usr/local/bin/agent
 COPY crates/console/index.html /app/console/index.html

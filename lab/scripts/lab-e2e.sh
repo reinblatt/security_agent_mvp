@@ -879,6 +879,85 @@ sleep 12
 cp "$TMP/policy-v2.signed.json" /trust/policy.signed.json
 chmod 644 /trust/policy.signed.json
 
+echo "[e2e] audit checkpoints: ckptsvc signs + publishes (§13)"
+# ckptsvc holds the audit-checkpoint key; ingest posts per-tenant commitments
+# every --checkpoint-secs (20s in lab). Probes mirror the casvc section.
+CKPT_HOST="${CKPT_HOST:-ckpt}"
+CKPT_PORT="${CKPT_PORT:-9446}"
+set +e
+curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null \
+  "https://${CKPT_HOST}:${CKPT_PORT}/healthz" >/dev/null 2>&1
+CKPT_NO_CERT_RC=$?
+CKPT_AGENT=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/agent/client.pem" --key "$LAB/agent/client.key" \
+  -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","version":1,"created_at":1,"last_seq_per_agent":{},"merkle_root":""}' \
+  "https://${CKPT_HOST}:${CKPT_PORT}/checkpoint" 2>/dev/null)
+CKPT_CP=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/control-plane/client.pem" --key "$LAB/control-plane/client.key" \
+  -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"tenant_id":"tenant-a","version":1,"created_at":1,"last_seq_per_agent":{},"merkle_root":""}' \
+  "https://${CKPT_HOST}:${CKPT_PORT}/checkpoint" 2>/dev/null)
+CKPT_INGEST=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/pki/ingest-ca-client.pem" --key "$LAB/pki/ingest-ca-client.key" \
+  -o /dev/null -w '%{http_code}' "https://${CKPT_HOST}:${CKPT_PORT}/healthz" 2>/dev/null)
+set -e
+[ $CKPT_NO_CERT_RC -ne 0 ] && pass "ckptsvc rejects missing client cert" \
+  || fail "ckptsvc accepted a certless client"
+[ "$CKPT_AGENT" = "404" ] && pass "agent cert cannot call ckptsvc /checkpoint" \
+  || fail "agent cert reached ckptsvc (HTTP $CKPT_AGENT)"
+[ "$CKPT_CP" = "404" ] && pass "control-plane cert cannot call ckptsvc /checkpoint" \
+  || fail "control-plane cert reached ckptsvc (HTTP $CKPT_CP)"
+[ "$CKPT_INGEST" = "200" ] && pass "ingest-ca-client identity reaches ckptsvc" \
+  || fail "ingest-ca-client rejected by ckptsvc (HTTP $CKPT_INGEST)"
+
+# Wait for published checkpoints on the mirror, then verify the newest one
+# against the signed root — this is the auditor path (§13).
+LATEST_CP=""
+for i in $(seq 1 90); do
+  # Find the highest published version by probing upward until a 404.
+  V=""
+  for n in $(seq 1 60); do
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 \
+      "http://mirror/checkpoints/tenant-a/${n}.json")
+    if [ "$CODE" = "200" ]; then V=$n; else break; fi
+  done
+  if [ -n "$V" ] && [ "$V" -ge 2 ]; then
+    curl -fsS "http://mirror/checkpoints/tenant-a/${V}.json" -o "$TMP/cp.json"
+    LATEST_CP="$V"
+    break
+  fi
+  sleep 2
+done
+[ -n "$LATEST_CP" ] \
+  && pass "ckptsvc published audit checkpoint v$LATEST_CP to mirror" \
+  || fail "no audit checkpoint published to mirror"
+
+VERIFY_OUT=$(keyctl checkpoint-verify --trust "$LAB/trust/root.json" \
+  --checkpoint "$TMP/cp.json" 2>&1) && RC=0 || RC=$?
+[ $RC -eq 0 ] && pass "checkpoint signature verifies under audit-checkpoint role" \
+  || fail "checkpoint verification failed: $VERIFY_OUT"
+echo "$VERIFY_OUT" | grep -q "tenant=tenant-a" \
+  && pass "checkpoint commits to tenant-a" \
+  || fail "checkpoint tenant mismatch: $VERIFY_OUT"
+# The checkpoint must actually cover agent audit heads by now.
+AGENTS_IN_CP=$(jq -r '.payload' "$TMP/cp.json" | base64 -d | jq '.last_seq_per_agent | length')
+[ "$AGENTS_IN_CP" -gt 0 ] \
+  && pass "checkpoint covers $AGENTS_IN_CP agent audit head(s)" \
+  || fail "checkpoint has no agent coverage: $(jq -r '.payload' "$TMP/cp.json" | base64 -d)"
+
+# Tamper-evidence: editing the payload must break verification.
+jq -r '.payload' "$TMP/cp.json" | base64 -d > "$TMP/cp-payload.json"
+jq '.version = 999' "$TMP/cp-payload.json" > "$TMP/cp-payload-tampered.json"
+jq --rawfile p "$TMP/cp-payload-tampered.json" \
+  '{payload: ($p | @base64), signatures: .signatures}' "$TMP/cp.json" > "$TMP/cp-tampered.json"
+if keyctl checkpoint-verify --trust "$LAB/trust/root.json" \
+    --checkpoint "$TMP/cp-tampered.json" >/dev/null 2>&1; then
+  fail "tampered checkpoint verified — signature check broken"
+else
+  pass "tampered checkpoint rejected by verification"
+fi
+
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim
 # (control-plane mTLS, same as /dispatch), and verify nothing was lost when the

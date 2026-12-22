@@ -74,6 +74,21 @@ EOF
     -out "$OUT/pki/ingest-ca-client.pem" -days 30 -sha256 \
     -extfile "$OUT/pki/ingest-ca-client.ext" >/dev/null 2>&1
   chmod 600 "$OUT/pki/ingest-ca-client.key"
+  # ckptsvc (§13): audit-checkpoint signer, mgmt network only. It reuses the
+  # ingest-ca-client identity (SAN service/ingest) as its only authorized
+  # caller — same service identity that already talks to casvc.
+  cat > "$OUT/pki/ckpt-server.ext" <<EOF
+subjectAltName=DNS:ckpt,DNS:localhost
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$OUT/pki/ckpt-server.key" -out "$OUT/pki/ckpt-server.csr" \
+    -nodes -subj "/CN=ckpt" >/dev/null 2>&1
+  openssl x509 -req -in "$OUT/pki/ckpt-server.csr" \
+    -CA "$OUT/pki/ca.pem" -CAkey "$OUT/pki/ca.key" -CAserial "$OUT/pki/ca.srl" \
+    -out "$OUT/pki/ckpt-server.pem" -days 30 -sha256 \
+    -extfile "$OUT/pki/ckpt-server.ext" >/dev/null 2>&1
 }
 
 # Init is once-per-volume: regenerating the CA/trust material on every `up`
@@ -83,7 +98,8 @@ EOF
 if [ -f "$OUT/.initialized" ]; then
   if [ -f "$OUT/pki/ca.pem" ]; then
     [ -f "$OUT/control-plane/client.pem" ] || issue_control_plane
-    { [ -f "$OUT/pki/ca-server.pem" ] && [ -f "$OUT/pki/ingest-ca-client.pem" ]; } \
+    { [ -f "$OUT/pki/ca-server.pem" ] && [ -f "$OUT/pki/ingest-ca-client.pem" ] \
+      && [ -f "$OUT/pki/ckpt-server.pem" ]; } \
       || issue_ca_certs
     echo "[lab-init] backfilled post-init certs if missing"
   fi

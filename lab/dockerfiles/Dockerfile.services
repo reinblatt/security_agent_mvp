@@ -4,7 +4,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cargo build --release -p api -p ingest -p signer -p keyctl -p agent
+RUN cargo build --release -p api -p ingest -p signer -p ckptsvc -p keyctl -p agent
 
 FROM debian:13.8-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -14,6 +14,7 @@ WORKDIR /app
 COPY --from=builder /src/target/release/api /usr/local/bin/api
 COPY --from=builder /src/target/release/ingest /usr/local/bin/ingest
 COPY --from=builder /src/target/release/signer /usr/local/bin/signer
+COPY --from=builder /src/target/release/ckptsvc /usr/local/bin/ckptsvc
 COPY --from=builder /src/target/release/keyctl /usr/local/bin/keyctl
 COPY --from=builder /src/target/release/agent /usr/local/bin/agent
 COPY crates/console/index.html /app/console/index.html

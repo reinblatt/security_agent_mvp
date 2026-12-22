@@ -23,6 +23,9 @@ fn usage() -> ExitCode {
     eprintln!("  keyctl publish-target --key <module-signer.json> --existing <targets.signed.json> --kind <k> --name <n> --version <v> --revoke --out-dir <mirror-dir>");
     eprintln!("  keyctl oidc-keygen --key <ec.pem> --kid <kid>   (prints public JWK)");
     eprintln!("  keyctl oidc-mint --key <ec.pem> --kid <kid> --iss <iss> --aud <aud> --user <u> --tenant <t> [--kind human|ai_agent|system] [--ttl-secs N]");
+    eprintln!(
+        "  keyctl checkpoint-verify --trust <root.json> --checkpoint <signed-checkpoint.json>"
+    );
     ExitCode::from(2)
 }
 
@@ -330,6 +333,24 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("forge-approval failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "checkpoint-verify" => {
+            let (Some(trust), Some(checkpoint)) = (
+                arg_value(&args, "--trust"),
+                arg_value(&args, "--checkpoint"),
+            ) else {
+                return usage();
+            };
+            match keyctl::verify_checkpoint(Path::new(&trust), Path::new(&checkpoint)) {
+                Ok(summary) => {
+                    println!("{summary}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("checkpoint-verify failed: {e}");
                     ExitCode::FAILURE
                 }
             }

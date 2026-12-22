@@ -664,6 +664,34 @@ pub fn oidc_mint(
     Ok(format!("{input}.{}", b64url(&sig.to_bytes())))
 }
 
+/// Verify a published `SignedCheckpoint` against the current root metadata
+/// (§13). Returns a human-readable summary on success; any signature,
+/// threshold, or parse failure is an error — auditors fail closed.
+pub fn verify_checkpoint(trust_path: &Path, checkpoint_path: &Path) -> Result<String, KeyctlError> {
+    let root_bytes = std::fs::read(trust_path)?;
+    let root_doc: trust::SignedMetadata =
+        serde_json::from_slice(&root_bytes).map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let trust = trust::Trust::new(&root_doc, now).map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let ckpt_bytes = std::fs::read(checkpoint_path)?;
+    let signed: trust::SignedCheckpoint =
+        serde_json::from_slice(&ckpt_bytes).map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    let cp = trust
+        .verify_checkpoint(&signed)
+        .map_err(|e| KeyctlError::Trust(e.to_string()))?;
+    Ok(format!(
+        "checkpoint OK: tenant={} version={} created_at={} agents={} merkle_root={}",
+        cp.tenant_id,
+        cp.version,
+        cp.created_at,
+        cp.last_seq_per_agent.len(),
+        cp.merkle_root
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
