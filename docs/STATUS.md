@@ -177,7 +177,10 @@ lab-only `?principal=` query fallback), use server time, and take `env`
 from the stored job record — `ApproveRequest.env` was removed entirely.
 The `/ui` approval link propagates the principal in lab mode and the
 console JS forwards it; lab-e2e asserts 401 for unauthenticated
-challenge/approve calls.
+challenge/approve calls. Review cleanup: committed VM scratch artifacts
+(`lab/vm/pkg/` agent payload, `vm-agent.tar`, job-id/public-key `.txt`
+outputs) removed and gitignored; `Dockerfile.services` bumped from
+rust:1.85 to rust:1-bookworm (workspace requires ≥1.86).
 
 ### `api` — control-plane domain logic (§9.5, §12.1–12.3)
 - `jobs`: the full lifecycle state machine. Read-only skips `proposed`→
