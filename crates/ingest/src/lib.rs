@@ -12,9 +12,12 @@
 //! - identity for mTLS routes comes only from the verified client cert SAN (§7.1)
 
 pub mod audit;
+mod ca_client;
 mod persist;
 pub mod server;
 pub mod tls;
+
+pub use ca_client::CaClient;
 
 use pki::{
     parse_agent_san_uri, AgentIdentity, EnrollmentRecord, EnrollmentRequest, EnrollmentStore,
@@ -40,8 +43,43 @@ pub enum IngestError {
     Enrollment(#[from] PkiError),
     #[error("bad request: {0}")]
     BadRequest(&'static str),
+    #[error("ca upstream: {0}")]
+    CaUpstream(String),
+    #[error("ca rejected: {0}")]
+    CaRejected(String),
     #[error("audit rejected: {0}")]
     AuditRejected(#[from] audit::AuditReject),
+}
+
+/// Cert-signing backend for `/enroll` + `/agent/renew` (§7.1).
+enum CaBackend {
+    /// Embedded `tls-ca` — tests and lab tooling only; the CA key lives in
+    /// this process.
+    Local(Box<pki::CaIssuer>),
+    /// Remote `casvc` over mTLS — production path; the CA key never leaves
+    /// the internal CA service.
+    Remote(CaClient),
+}
+
+impl CaBackend {
+    fn issue_agent_cert(
+        &self,
+        csr_pem: &str,
+        trust_domain: &str,
+        tenant_id: &str,
+        agent_id: &str,
+        serial: u64,
+        now: i64,
+    ) -> Result<pki::IssuedCert, IngestError> {
+        match self {
+            CaBackend::Local(i) => {
+                Ok(i.issue_agent_cert(csr_pem, trust_domain, tenant_id, agent_id, serial, now)?)
+            }
+            // casvc owns the trust domain; the remote request does not carry
+            // it (the CA decides the SPIFFE domain it signs under).
+            CaBackend::Remote(c) => c.issue_agent_cert(csr_pem, tenant_id, agent_id, serial),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,9 +87,11 @@ pub struct IngestService {
     store: EnrollmentStore,
     trust_bundle: String,
     next_serial: u64,
-    /// `tls-ca` issuer for `/enroll` + `/agent/renew` (§7.1). `None` fails
-    /// closed: enrollment endpoints refuse rather than issue nothing.
-    issuer: Option<pki::CaIssuer>,
+    /// Cert-signing backend for `/enroll` + `/agent/renew` (§7.1): either an
+    /// embedded `tls-ca` (tests/lab tooling) or the remote `casvc` service.
+    /// `None` fails closed: enrollment endpoints refuse rather than issue
+    /// nothing. Production uses `Remote` so the CA key never lives here.
+    ca: Option<CaBackend>,
     /// Trust domain used in issued certs' SPIFFE SANs.
     trust_domain: String,
     /// Dispatched-but-undelivered job envelopes per agent (§11).
@@ -99,7 +139,7 @@ impl IngestService {
             jobs: BTreeMap::new(),
             results: BTreeMap::new(),
             job_agents: BTreeMap::new(),
-            issuer: None,
+            ca: None,
             trust_domain: String::new(),
             audit_heads: BTreeMap::new(),
             audit_entries: BTreeMap::new(),
@@ -153,28 +193,56 @@ impl IngestService {
             .map_err(|_| IngestError::BadRequest("state persist failed"))
     }
 
-    /// Configure the `tls-ca` used to issue agent client certs (§7.1).
-    /// `trust_domain` is the SPIFFE trust domain, e.g. `safe-endpoint.local`.
+    /// Configure an embedded `tls-ca` used to issue agent client certs
+    /// (§7.1). `trust_domain` is the SPIFFE trust domain, e.g.
+    /// `safe-endpoint.local`. Tests/lab tooling only — production should use
+    /// [`IngestService::set_ca_remote`] so the CA key stays off this host.
     pub fn set_ca(
         &mut self,
         ca_cert_pem: &str,
         ca_key_pem: &str,
         trust_domain: &str,
     ) -> Result<(), PkiError> {
-        self.issuer = Some(pki::CaIssuer::load(ca_cert_pem, ca_key_pem)?);
+        self.ca = Some(CaBackend::Local(Box::new(pki::CaIssuer::load(
+            ca_cert_pem,
+            ca_key_pem,
+        )?)));
         self.trust_domain = trust_domain.to_string();
         Ok(())
     }
 
-    /// Override the issued agent-cert lifetime in seconds (§7.1 default is
-    /// seven days). Lab knob so bounded runs exercise cert renewal; fails
-    /// closed when no issuer is configured.
-    pub fn set_cert_ttl_secs(&mut self, secs: i64) -> Result<(), IngestError> {
-        self.issuer
-            .as_mut()
-            .ok_or(IngestError::BadRequest("issuer not configured"))?
-            .set_cert_ttl_secs(secs)?;
+    /// Delegate cert issuance to the internal `casvc` service over mTLS
+    /// (§7.1). `ca_url` is the service base (e.g. `https://ca:9445`);
+    /// `ca_pem`/`cert_pem`/`key_pem` are the ingest→CA client identity whose
+    /// SPIFFE SAN casvc authorizes via `--client-san`.
+    pub fn set_ca_remote(
+        &mut self,
+        ca_url: &str,
+        ca_pem: &[u8],
+        cert_pem: &[u8],
+        key_pem: &[u8],
+    ) -> Result<(), String> {
+        self.ca = Some(CaBackend::Remote(CaClient::new(
+            ca_url, ca_pem, cert_pem, key_pem,
+        )?));
         Ok(())
+    }
+
+    /// Override the issued agent-cert lifetime in seconds (§7.1 default is
+    /// seven days). Lab knob for the embedded issuer; with a remote CA the
+    /// lifetime is configured on casvc (`--cert-ttl-secs`) instead. Fails
+    /// closed when no backend is configured.
+    pub fn set_cert_ttl_secs(&mut self, secs: i64) -> Result<(), IngestError> {
+        match self.ca.as_mut() {
+            Some(CaBackend::Local(i)) => {
+                i.set_cert_ttl_secs(secs)?;
+                Ok(())
+            }
+            Some(CaBackend::Remote(_)) => Err(IngestError::BadRequest(
+                "cert ttl is configured on the CA service",
+            )),
+            None => Err(IngestError::BadRequest("issuer not configured")),
+        }
     }
 
     /// Queue a signed envelope for an enrolled, unrevoked agent.
@@ -432,8 +500,8 @@ impl IngestService {
         s
     }
 
-    fn issuer(&self) -> Result<&pki::CaIssuer, IngestError> {
-        self.issuer
+    fn ca(&self) -> Result<&CaBackend, IngestError> {
+        self.ca
             .as_ref()
             .ok_or(IngestError::BadRequest("issuer not configured"))
     }
@@ -457,8 +525,8 @@ impl IngestService {
         let serial_hex = format!("{serial_num:016x}");
         // tenant_id here equals the token's: `store.enroll` rejects mismatches.
         let issued = {
-            let issuer = self.issuer()?;
-            issuer.issue_agent_cert(
+            let ca = self.ca()?;
+            ca.issue_agent_cert(
                 &req.csr_pem,
                 &self.trust_domain,
                 &req.tenant_id,
@@ -501,8 +569,8 @@ impl IngestService {
         let serial_num = self.alloc_serial();
         let serial_hex = format!("{serial_num:016x}");
         let issued = {
-            let issuer = self.issuer()?;
-            issuer.issue_agent_cert(
+            let ca = self.ca()?;
+            ca.issue_agent_cert(
                 &req.csr_pem,
                 &self.trust_domain,
                 &id.tenant_id,

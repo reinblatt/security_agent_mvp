@@ -41,7 +41,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 docker volume rm lab_enrollstate lab_agentstate lab_ingeststate lab_targetsstate 2>$null
 
 Write-Host "[lab] starting bounded core lab (db, init, ingest, signer, api, enroll agent)"
-docker compose -f $compose up -d db init ingest signer api api-oidc jwks agent-enroll agent-ubuntu-staging mirror
+docker compose -f $compose up -d db init ca ingest signer api api-oidc jwks agent-enroll agent-ubuntu-staging mirror
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[lab] running end-to-end test runner"

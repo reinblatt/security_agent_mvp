@@ -20,7 +20,7 @@ fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--control-plane-san <spiffe-uri>]... [--state-dir <dir>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] (--ca-url <url> --ca-tls-ca <pem> --ca-tls-cert <pem> --ca-tls-key <pem> | --ca-cert <pem> --ca-key <pem> --trust-domain <domain>) [--agent-cert-ttl-secs <n>] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--control-plane-san <spiffe-uri>]... [--state-dir <dir>]");
     ExitCode::from(2)
 }
 
@@ -104,41 +104,80 @@ async fn main() -> ExitCode {
         service.insert_agent(record);
         eprintln!("loaded bootstrap agent from {agent_path}");
     }
-    // tls-ca for issuing agent client certs (§7.1). All three flags together;
-    // without them enroll/renew fail closed.
-    match (
-        arg_value(&args, "--ca-cert"),
-        arg_value(&args, "--ca-key"),
-        arg_value(&args, "--trust-domain"),
-    ) {
-        (Some(cert_path), Some(key_path), Some(domain)) => {
-            let cert_pem = match std::fs::read_to_string(&cert_path) {
+    // tls-ca for issuing agent client certs (§7.1). Two backends:
+    //   --ca-url + --ca-tls-*  -> remote casvc over mTLS (production: the CA
+    //                             key never lives in this process)
+    //   --ca-cert/--ca-key/--trust-domain -> embedded issuer (tests/lab only)
+    // Without either, enroll/renew fail closed.
+    let remote_ca = arg_value(&args, "--ca-url");
+    if remote_ca.is_some()
+        && (arg_value(&args, "--ca-cert").is_some() || arg_value(&args, "--ca-key").is_some())
+    {
+        eprintln!("--ca-url and --ca-cert/--ca-key are mutually exclusive");
+        return usage();
+    }
+    match remote_ca {
+        Some(ca_url) => {
+            let (Some(ca_path), Some(cert_path), Some(key_path)) = (
+                arg_value(&args, "--ca-tls-ca"),
+                arg_value(&args, "--ca-tls-cert"),
+                arg_value(&args, "--ca-tls-key"),
+            ) else {
+                eprintln!("--ca-url requires --ca-tls-ca/--ca-tls-cert/--ca-tls-key");
+                return usage();
+            };
+            let read = |p: &str| match std::fs::read(p) {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("read ca cert {cert_path}: {e}");
-                    return ExitCode::FAILURE;
+                    eprintln!("read {p}: {e}");
+                    std::process::exit(1);
                 }
             };
-            let key_pem = match std::fs::read_to_string(&key_path) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("read ca key {key_path}: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            if let Err(e) = service.set_ca(&cert_pem, &key_pem, &domain) {
-                eprintln!("load tls-ca: {e}");
+            if let Err(e) = service.set_ca_remote(
+                &ca_url,
+                &read(&ca_path),
+                &read(&cert_path),
+                &read(&key_path),
+            ) {
+                eprintln!("ca upstream {ca_url}: {e}");
                 return ExitCode::FAILURE;
             }
-            eprintln!("tls-ca loaded (trust domain {domain})");
+            eprintln!("remote tls-ca configured: {ca_url}");
         }
-        (None, None, None) => {
-            eprintln!("warning: no --ca-cert/--ca-key/--trust-domain; enroll/renew disabled");
-        }
-        _ => {
-            eprintln!("--ca-cert, --ca-key and --trust-domain must be given together");
-            return usage();
-        }
+        None => match (
+            arg_value(&args, "--ca-cert"),
+            arg_value(&args, "--ca-key"),
+            arg_value(&args, "--trust-domain"),
+        ) {
+            (Some(cert_path), Some(key_path), Some(domain)) => {
+                let cert_pem = match std::fs::read_to_string(&cert_path) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("read ca cert {cert_path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let key_pem = match std::fs::read_to_string(&key_path) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("read ca key {key_path}: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let Err(e) = service.set_ca(&cert_pem, &key_pem, &domain) {
+                    eprintln!("load tls-ca: {e}");
+                    return ExitCode::FAILURE;
+                }
+                eprintln!("embedded tls-ca loaded (trust domain {domain})");
+            }
+            (None, None, None) => {
+                eprintln!("warning: no CA backend; enroll/renew disabled");
+            }
+            _ => {
+                eprintln!("--ca-cert, --ca-key and --trust-domain must be given together");
+                return usage();
+            }
+        },
     }
     // Lab-only: shorten issued agent-cert lifetime so renewal (§8.8) is
     // exercised in bounded acceptance runs. Requires the tls-ca flags.

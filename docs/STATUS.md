@@ -230,9 +230,22 @@ Total workspace tests: **217** (`cargo test --workspace`).
   re-enrollment (new cert serial).
 - Tests: 5.
 
+### `casvc` — internal TLS-CA service (§7.1)
+- The only holder of the CA private key. mTLS listener (TLS 1.3, client auth
+  required); `POST /issue` signs agent CSRs but only for peers whose SPIFFE
+  SAN matches `--client-san` (the ingest service identity). It recomputes the
+  SPIFFE SAN itself — CSR-requested SANs/extensions are never trusted.
+  Mgmt-network only; agents cannot reach it.
+- Tests: 1 lib (SAN gate + issuance binding).
+
 ### `ingest` — mTLS server and agent-facing handlers (§7, §8)
 - TLS 1.3-only aws-lc-rs server configs: mTLS for agent routes, no-client-auth
   for `/enroll`; requires `X25519MLKEM768` as preferred KEX.
+- Cert issuance is delegated: `/enroll` + `/agent/renew` keep enrollment
+  policy here (token validation, identity binding, serial allocation,
+  revocation) but sign via `casvc` over mTLS (`--ca-url`/`--ca-tls-*`,
+  `ingest-ca-client` identity). The embedded `CaIssuer` remains for tests;
+  the CA key is not mounted on the ingest container.
 - HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`, `/agent/result`,
   `/agent/audit`, `/agent/inventory`; identity for mTLS routes derived only
   from verified client-cert SPIFFE SAN. `POST /agent/inventory` (§12) accepts
@@ -278,8 +291,9 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   verifies the CSR self-signature, forces `IsCa::NoCa` + clientAuth EKU +
   digitalSignature KU, stamps the SPIFFE SAN computed server-side (CSR
   extensions are never copied), backdates `not_before` 5 min, and issues
-  7-day certs (§7.1). `set_cert_ttl_secs` is a lab-only override used by
-  ingest's `--agent-cert-ttl-secs` flag so bounded runs exercise renewal.
+  7-day certs (§7.1). `set_cert_ttl_secs` is a lab-only override; in the
+  lab it is set on `casvc` (`--cert-ttl-secs 300`) so bounded runs
+  exercise renewal.
   Enrollment store enforces single-use hashed tokens, no silent
   re-enrollment, and admin-reset re-enrollment.
 - `crates/api` (Phase 4/5): Axum HTTP routes, MCP tool catalog/proposal routes,
@@ -339,7 +353,7 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
 ## Lab validation
 
 - `lab/scripts/run-lab.ps1` builds the lab image and runs a bounded core stack:
-  db/init, ingest, signer, API, mirror, and the enrollment agent.
+  db/init, ca, ingest, signer, API, mirror, and the enrollment agent.
 - The bounded core lab passed its end-to-end runner on Docker Desktop:
   private-CA TLS, wrong-CA rejection, mTLS client enforcement, SPIFFE enrollment,
   single-use enrollment, forged-envelope refusal, API tools, and signer/API
@@ -426,9 +440,10 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   401), and the agent-enroll daemon auto-renews at 2/3 lifetime: lab ingest
   runs `--agent-cert-ttl-secs 300`, the daemon POSTs `/agent/renew` over
   mTLS, atomically replaces `client.pem`, rebuilds the transport, and the
-  renewed cert (new serial, same SPIFFE SAN) is verified over mTLS. VM
-  agents enrolled via `vm-token-*` get the same 300s certs and renew
-  continuously during acceptance runs.
+  renewed cert (new serial, same SPIFFE SAN) is verified over mTLS — the
+  signature comes from `casvc`, not ingest. VM agents enrolled via
+  `vm-token-*` get the same 300s certs and renew continuously during
+  acceptance runs.
 - Ubuntu 24.04 VM bootstrap is verified on this workstation with Vagrant 2.4.9
   and VirtualBox 7.2.24: the box cold-boots, provisions, and a snapshot restore
   removes a marker written after baseline. Ubuntu reboot acceptance passed twice
@@ -463,7 +478,7 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
 - ~~Recommended next implementation target: full CSR issuance/renewal
   acceptance~~ **Done (Dec 19):** `CaIssuer` issues real certs; lab-e2e
   covers enroll issuance, fail-closed renew probes, and daemon auto-renewal
-  via `--agent-cert-ttl-secs 300`. Phase 2 is now fully checked.
+  (TTL set on casvc). Phase 2 is now fully checked.
 - ~~Other ready roadmap candidates~~ **Done (Dec 19–21):** signer API mTLS
   compose acceptance; JWKS refresh/rekey live acceptance (`api-oidc` +
   `jwks` services, `keyctl oidc-keygen`/`oidc-mint`); bad-build canary

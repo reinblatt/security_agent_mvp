@@ -321,6 +321,8 @@ fn err_response(e: IngestError) -> (&'static str, String) {
         IngestError::IdentityMismatch => "403 Forbidden",
         IngestError::Enrollment(_) => "400 Bad Request",
         IngestError::BadRequest(_) => "400 Bad Request",
+        IngestError::CaUpstream(_) => "502 Bad Gateway",
+        IngestError::CaRejected(_) => "400 Bad Request",
         IngestError::AuditRejected(_) => "403 Forbidden",
     };
     (status, format!("{{\"error\":\"{}\"}}", e))

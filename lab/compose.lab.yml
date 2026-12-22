@@ -93,12 +93,37 @@ services:
       OIDC_REQUIRE_TENANT_MEMBERSHIP: "true"
     networks: [mgmt]
 
+  # Internal TLS-CA (§7.1): the only holder of the CA private key. Ingest
+  # keeps enrollment policy but delegates signing here over mTLS; agents
+  # never reach this service (mgmt network only).
+  ca:
+    image: safe-endpoint-lab:local
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    command:
+      ["/usr/local/bin/casvc",
+       "--addr", "0.0.0.0:9445",
+       "--cert", "/lab/pki/ca-server.pem",
+       "--key", "/lab/pki/ca-server.key",
+       "--client-ca", "/lab/pki/ca.pem",
+       "--ca-cert", "/lab/pki/ca.pem",
+       "--ca-key", "/lab/pki/ca.key",
+       "--trust-domain", "safe-endpoint.local",
+       "--client-san", "spiffe://safe-endpoint.local/service/ingest",
+       "--cert-ttl-secs", "300"]
+    volumes:
+      - labstate:/lab:ro
+    networks: [mgmt]
+
   ingest:
     image: safe-endpoint-lab:local
     restart: unless-stopped
     depends_on:
       init:
         condition: service_completed_successfully
+      ca:
+        condition: service_started
     command:
       ["/usr/local/bin/ingest",
        "--enroll-addr", "0.0.0.0:9443",
@@ -107,10 +132,12 @@ services:
        "--key", "/lab/pki/server.key",
        "--client-ca", "/lab/pki/ca.pem",
        "--trust-bundle", "/lab/trust/root.json",
-       "--ca-cert", "/lab/pki/ca.pem",
-       "--ca-key", "/lab/pki/ca.key",
-       "--trust-domain", "safe-endpoint.local",
-       "--agent-cert-ttl-secs", "300",
+       # Cert issuance is delegated to the internal casvc over mTLS — the
+       # CA private key is not mounted here. TTL lives on casvc.
+       "--ca-url", "https://ca:9445",
+       "--ca-tls-ca", "/lab/pki/ca.pem",
+       "--ca-tls-cert", "/lab/pki/ingest-ca-client.pem",
+       "--ca-tls-key", "/lab/pki/ingest-ca-client.key",
        "--bootstrap-token", "/lab/ingest/bootstrap-token.json",
        "--bootstrap-token", "/lab/ingest/enroll-token.json",
        "--bootstrap-token", "/lab/ingest/vm-token-1.json",
@@ -207,6 +234,8 @@ services:
       init:
         condition: service_completed_successfully
       ingest:
+        condition: service_started
+      ca:
         condition: service_started
     environment:
       RUST_LOG: info
@@ -337,6 +366,8 @@ services:
       init:
         condition: service_completed_successfully
       ingest:
+        condition: service_started
+      ca:
         condition: service_started
       api:
         condition: service_started

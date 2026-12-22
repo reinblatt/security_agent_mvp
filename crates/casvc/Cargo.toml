@@ -1,0 +1,21 @@
+[package]
+name = "casvc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "casvc"
+path = "src/main.rs"
+
+[dependencies]
+pki.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rustls-pemfile.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true

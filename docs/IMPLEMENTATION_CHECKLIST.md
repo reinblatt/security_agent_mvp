@@ -36,8 +36,9 @@ test counts.
     agent CSRs into SPIFFE-SAN client certs; lab-e2e proves enroll issuance,
     fail-closed renew probes (no client cert → 401, malformed CSR → 400,
     unenrolled-agent cert → 401), and daemon auto-renewal at 2/3 lifetime
-    via `--agent-cert-ttl-secs 300` (serial change + renewed cert verified
-    over mTLS)
+    (TTL set on `casvc`; serial change + renewed cert verified over mTLS).
+    Issuance is delegated to the internal `casvc` service over mTLS — the
+    CA private key is not mounted on the internet-facing ingest.
 - [~] Phase 3 — typed actions
   - [x] Inventory, diagnose, fetch, restart, patch-domain units
   - [x] Debian apt/Rocky dnf container planning smoke
@@ -240,7 +241,7 @@ test counts.
   (`fix(vm): stabilize Ubuntu reboot SSH`).
 - CSR issuance/renewal acceptance completed: `CaIssuer` (rcgen) signs agent
   CSRs; lab-e2e proves enroll issuance, fail-closed renew probes, and daemon
-  auto-renewal at 2/3 lifetime via `--agent-cert-ttl-secs 300` (bounded lab
+  auto-renewal at 2/3 lifetime via casvc `--cert-ttl-secs 300` (bounded lab
   passed locally; CI `lab-up` job runs the same stack).
 - Remaining Hyper-V/alternate-provider reboot acceptance requires elevated
   terminal privileges.

@@ -41,14 +41,51 @@ EOF
   chmod 600 "$OUT/control-plane/client.key"
 }
 
+# casvc (§7.1): the only service holding the CA key. It serves mTLS on the
+# mgmt network only; ingest reaches it with the dedicated ingest-ca-client
+# identity below. Agent certs can never call it.
+issue_ca_certs() {
+  [ -f "$OUT/pki/ca.srl" ] || openssl rand -hex 16 | tr -d '\n' > "$OUT/pki/ca.srl"
+  # casvc server cert (SAN DNS:ca for in-network clients).
+  cat > "$OUT/pki/ca-server.ext" <<EOF
+subjectAltName=DNS:ca,DNS:localhost
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EOF
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$OUT/pki/ca-server.key" -out "$OUT/pki/ca-server.csr" \
+    -nodes -subj "/CN=ca" >/dev/null 2>&1
+  openssl x509 -req -in "$OUT/pki/ca-server.csr" \
+    -CA "$OUT/pki/ca.pem" -CAkey "$OUT/pki/ca.key" -CAserial "$OUT/pki/ca.srl" \
+    -out "$OUT/pki/ca-server.pem" -days 30 -sha256 \
+    -extfile "$OUT/pki/ca-server.ext" >/dev/null 2>&1
+  # ingest -> casvc client identity (the only SAN casvc authorizes for /issue).
+  mkdir -p "$OUT/pki"
+  cat > "$OUT/pki/ingest-ca-client.ext" <<EOF
+subjectAltName=URI:spiffe://safe-endpoint.local/service/ingest
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$OUT/pki/ingest-ca-client.key" -out "$OUT/pki/ingest-ca-client.csr" \
+    -nodes -subj "/CN=ingest-ca-client" >/dev/null 2>&1
+  openssl x509 -req -in "$OUT/pki/ingest-ca-client.csr" \
+    -CA "$OUT/pki/ca.pem" -CAkey "$OUT/pki/ca.key" -CAserial "$OUT/pki/ca.srl" \
+    -out "$OUT/pki/ingest-ca-client.pem" -days 30 -sha256 \
+    -extfile "$OUT/pki/ingest-ca-client.ext" >/dev/null 2>&1
+  chmod 600 "$OUT/pki/ingest-ca-client.key"
+}
+
 # Init is once-per-volume: regenerating the CA/trust material on every `up`
 # would invalidate certs held by long-running services. Wipe the volume
 # (`compose down -v`) for a fresh lab. Identities added after first init are
 # backfilled against the stable CA.
 if [ -f "$OUT/.initialized" ]; then
-  if [ ! -f "$OUT/control-plane/client.pem" ] && [ -f "$OUT/pki/ca.pem" ]; then
-    issue_control_plane
-    echo "[lab-init] backfilled control-plane client cert"
+  if [ -f "$OUT/pki/ca.pem" ]; then
+    [ -f "$OUT/control-plane/client.pem" ] || issue_control_plane
+    { [ -f "$OUT/pki/ca-server.pem" ] && [ -f "$OUT/pki/ingest-ca-client.pem" ]; } \
+      || issue_ca_certs
+    echo "[lab-init] backfilled post-init certs if missing"
   fi
   echo "[lab-init] already initialized, skipping"
   exit 0
@@ -180,6 +217,7 @@ cat > "$OUT/ingest/bootstrap-agent.json" <<EOF
 EOF
 
 issue_control_plane
+issue_ca_certs
 
 # Second single-use enrollment token for the agent-enroll lab service, which
 # exercises the real `agent enroll` -> `agent run` bootstrap path. The agent

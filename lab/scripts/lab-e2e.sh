@@ -26,7 +26,10 @@ fail() { echo "[FAIL] $*" >&2; exit 1; }
 # control-plane client cert — ingest authorizes the SPIFFE SAN configured
 # via --control-plane-san. There is no shared token.
 ingest_cp() {
-  curl -fsS --noproxy '*' \
+  # --retry-all-errors covers transient DNS/connect failures while the
+  # durability drill has ingest mid-restart.
+  curl -fsS --noproxy '*' --connect-timeout 5 \
+    --retry 10 --retry-delay 1 --retry-all-errors \
     --cacert "$LAB/pki/ca.pem" \
     --cert "$LAB/control-plane/client.pem" \
     --key "$LAB/control-plane/client.key" \
@@ -101,6 +104,36 @@ set -e
   || fail "enroll listener still routes /dispatch (HTTP $ENROLL_CODE)"
 [ "$CP_CODE" = "200" ] && pass "control-plane cert reaches /results over mTLS" \
   || fail "control-plane cert rejected on /results (HTTP $CP_CODE)"
+
+echo "[e2e] casvc: CA key off ingest, issuance mTLS + SAN-gated"
+CA_HOST="${CA_HOST:-ca}"
+CA_PORT="${CA_PORT:-9445}"
+set +e
+curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null \
+  "https://${CA_HOST}:${CA_PORT}/healthz" >/dev/null 2>&1
+CA_NO_CERT_RC=$?
+CA_ISSUE_AGENT=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/agent/client.pem" --key "$LAB/agent/client.key" \
+  -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"csr_pem":"","tenant_id":"t","agent_id":"a","serial":1}' \
+  "https://${CA_HOST}:${CA_PORT}/issue" 2>/dev/null)
+CA_ISSUE_CP=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/control-plane/client.pem" --key "$LAB/control-plane/client.key" \
+  -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"csr_pem":"","tenant_id":"t","agent_id":"a","serial":1}' \
+  "https://${CA_HOST}:${CA_PORT}/issue" 2>/dev/null)
+CA_HEALTH=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/pki/ingest-ca-client.pem" --key "$LAB/pki/ingest-ca-client.key" \
+  -o /dev/null -w '%{http_code}' "https://${CA_HOST}:${CA_PORT}/healthz" 2>/dev/null)
+set -e
+[ $CA_NO_CERT_RC -ne 0 ] && pass "casvc rejects missing client cert" \
+  || fail "casvc accepted a certless client"
+[ "$CA_ISSUE_AGENT" = "404" ] && pass "agent cert cannot call casvc /issue" \
+  || fail "agent cert reached casvc /issue (HTTP $CA_ISSUE_AGENT)"
+[ "$CA_ISSUE_CP" = "404" ] && pass "control-plane cert cannot call casvc /issue" \
+  || fail "control-plane cert reached casvc /issue (HTTP $CA_ISSUE_CP)"
+[ "$CA_HEALTH" = "200" ] && pass "ingest-ca-client identity reaches casvc" \
+  || fail "ingest-ca-client rejected by casvc (HTTP $CA_HEALTH)"
 
 echo "[e2e] mTLS: server must require client cert"
 HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -quiet 2>/dev/null || true)
