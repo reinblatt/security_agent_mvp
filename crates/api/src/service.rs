@@ -428,14 +428,17 @@ impl ApiService {
 
     /// Approve with WebAuthn assertions (Phase 5). Verifies assertions against
     /// the configured ApproverSet, enforces RBAC and separation of duties.
+    /// The environment scope comes from the job record — never from the
+    /// request — so a caller cannot steer `may_approve`/RBAC into a different
+    /// env than the one the job was proposed for.
     pub async fn approve_with_assertions(
         &self,
         job_id: &str,
-        env: &str,
         now: i64,
         assertions: &[proto::Approval],
     ) -> Result<(JobBody, Vec<proto::Approval>), ApiError> {
         let rec = self.get_job(job_id).await?.ok_or(ApiError::NotFound)?;
+        let env = rec.env.as_str();
         if !rec.action.is_mutating() {
             return Err(ApiError::BadRequest("job is not mutating".into()));
         }
@@ -797,7 +800,7 @@ mod tests {
             .await
             .unwrap();
         let err = svc
-            .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .approve_with_assertions(&resp.job_id, 110, &[])
             .await
             .unwrap_err();
         assert!(matches!(err, ApiError::Approval(m) if m.contains("approver set")));
@@ -833,7 +836,7 @@ mod tests {
             .await
             .unwrap();
         let err = svc
-            .approve_with_assertions(&resp.job_id, "prod", 110, &[])
+            .approve_with_assertions(&resp.job_id, 110, &[])
             .await
             .unwrap_err();
         assert!(matches!(err, ApiError::Approval(m) if m == "approval_missing"));
@@ -934,7 +937,7 @@ mod tests {
             "https://console.local",
         );
         let (_body, approvals) = svc
-            .approve_with_assertions(&resp.job_id, "prod", 120, &[assertion])
+            .approve_with_assertions(&resp.job_id, 120, &[assertion])
             .await
             .unwrap();
         assert_eq!(approvals.len(), 1);

@@ -47,6 +47,18 @@ fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Percent-encode a string for use as a single query-parameter value.
+fn urlquery(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn page(title: &str, tenant: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/>\
@@ -192,7 +204,7 @@ pub async fn ui_job(
     headers: HeaderMap,
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Result<axum::response::Response, HttpError> {
-    let (_principal, tenant) = match browser_context(&headers, &state, &params) {
+    let (principal, tenant) = match browser_context(&headers, &state, &params) {
         Ok(ctx) => ctx,
         Err(HttpError::Unauthorized) => return Ok(unauthorized_page()),
         Err(e) => return Err(e),
@@ -202,6 +214,20 @@ pub async fn ui_job(
         .get_job_for_tenant(&id, &tenant)
         .await?
         .ok_or(HttpError::Api(crate::ApiError::NotFound))?;
+    // The approval console requires an authenticated principal. In lab mode
+    // browsers cannot set headers, so carry the already-authenticated
+    // principal forward as a query param (accepted only when lab_auth).
+    let console_link = if state.lab_auth {
+        let p = serde_json::to_string(&principal).unwrap_or_default();
+        format!(
+            "/jobs/{}?tenant_id={}&principal={}",
+            esc(&rec.id),
+            esc(&rec.tenant_id),
+            urlquery(&p)
+        )
+    } else {
+        format!("/jobs/{}?tenant_id={}", esc(&rec.id), esc(&rec.tenant_id))
+    };
     let approvals = if rec.approvals.is_empty() {
         "<li class=\"muted\">none</li>".to_string()
     } else {
@@ -220,7 +246,7 @@ pub async fn ui_job(
          <li>created: {} · updated: {}</li></ul></div>\
          <div class=\"card\"><h2>Params</h2><pre>{}</pre></div>\
          <div class=\"card\"><h2>Approvals</h2><ul>{}</ul></div>\
-         <p><a href=\"/jobs/{}?tenant_id={}\">open approval ceremony →</a></p>",
+         <p><a href=\"{}\">open approval ceremony →</a></p>",
         esc(&rec.id),
         esc(rec.action.as_str()),
         esc(&rec.agent_id),
@@ -234,8 +260,7 @@ pub async fn ui_job(
         esc(&rec.updated_at.to_string()),
         esc(&serde_json::to_string_pretty(&rec.params).unwrap_or_default()),
         approvals,
-        esc(&rec.id),
-        esc(&rec.tenant_id),
+        console_link,
     );
     Ok(html_response(page("Job", &tenant, &body)))
 }

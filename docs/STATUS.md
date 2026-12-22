@@ -167,6 +167,18 @@ execution-time policy re-checks. Three further tests exercise the
 control-plane domain (propose → approve → dispatch; vuln → patch candidate;
 signed staged rollout + kill-switch rollback).
 
+External-review hardening (Dec 21): the approval-console routes
+(`/jobs/{id}/view`, `/challenge`, `/approve`) previously trusted a
+caller-supplied `tenant_id` with no authentication, accepted a
+caller-supplied `now` (could mint an already-expired JobBody), and took the
+approval environment from the request. All three now require an
+authenticated principal via `browser_context` (headers/Bearer, or the
+lab-only `?principal=` query fallback), use server time, and take `env`
+from the stored job record — `ApproveRequest.env` was removed entirely.
+The `/ui` approval link propagates the principal in lab mode and the
+console JS forwards it; lab-e2e asserts 401 for unauthenticated
+challenge/approve calls.
+
 ### `api` — control-plane domain logic (§9.5, §12.1–12.3)
 - `jobs`: the full lifecycle state machine. Read-only skips `proposed`→
   `approved`; mutating can only reach `approved` through `awaiting_approval`;

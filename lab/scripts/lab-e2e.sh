@@ -287,7 +287,20 @@ MUT_JOB_ID=$(printf '%s' "$MUT_PROPOSE" | jq -r '.job_id')
 [ "$(printf '%s' "$MUT_PROPOSE" | jq -r '.state')" = "awaiting_approval" ] \
   || fail "mutating job did not enter awaiting_approval"
 
-curl -fsS "$API_URL/jobs/${MUT_JOB_ID}/challenge?tenant_id=tenant-a&env=prod" > "$TMP/challenge.json"
+# The approval console routes require an authenticated principal; in lab_auth
+# mode the query-param fallback carries it (production uses proxy headers).
+# Unauthenticated access must fail closed.
+NOAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+  "$API_URL/jobs/${MUT_JOB_ID}/challenge?tenant_id=tenant-a")
+[ "$NOAUTH_CODE" = "401" ] && pass "approval challenge refuses unauthenticated caller" \
+  || fail "approval challenge without principal got HTTP $NOAUTH_CODE"
+NOAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+  -H "content-type: application/json" -d '{"assertions":[]}' \
+  "$API_URL/jobs/${MUT_JOB_ID}/approve?tenant_id=tenant-a")
+[ "$NOAUTH_CODE" = "401" ] && pass "job approve refuses unauthenticated caller" \
+  || fail "job approve without principal got HTTP $NOAUTH_CODE"
+APPROVER_PRINCIPAL=$(jq -rn '{kind:"human",id:"alice"}' | jq -sRr @uri)
+curl -fsS "$API_URL/jobs/${MUT_JOB_ID}/challenge?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}" > "$TMP/challenge.json"
 jq -e '.job_body' "$TMP/challenge.json" >/dev/null || fail "approval challenge missing job_body"
 jq '.job_body' "$TMP/challenge.json" > "$TMP/job-body.json"
 keyctl forge-approval \
@@ -298,11 +311,11 @@ keyctl forge-approval \
   --out "$TMP/approval.json" >/dev/null
 
 jq -n --slurpfile approval "$TMP/approval.json" \
-  '{env:"prod", assertions:$approval}' > "$TMP/approve-request.json"
+  '{assertions:$approval}' > "$TMP/approve-request.json"
 APPROVED=$(curl -fsS \
   -H "content-type: application/json" \
   --data-binary @"$TMP/approve-request.json" \
-  "$API_URL/jobs/${MUT_JOB_ID}/approve?tenant_id=tenant-a")
+  "$API_URL/jobs/${MUT_JOB_ID}/approve?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}")
 [ "$(printf '%s' "$APPROVED" | jq -r '.state // empty' 2>/dev/null)" = "" ] && { echo "$APPROVED"; fail "approval request failed"; }
 [ "$(printf '%s' "$APPROVED" | jq -r '.state')" = "dispatched" ] \
   || fail "approved mutating job did not dispatch"
@@ -346,7 +359,9 @@ COMP_PROPOSE=$(curl -fsS \
   -d "{\"tenant_id\":\"tenant-a\",\"agent_id\":\"${ENROLL_AGENT_ID}\",\"env\":\"prod\",\"params\":{\"name\":\"nginx\"},\"requested_by\":{\"kind\":\"ai_agent\",\"id\":\"ai-lab\"}}" \
   "$API_URL/mcp/tools/restart_service")
 COMP_JOB_ID=$(printf '%s' "$COMP_PROPOSE" | jq -r '.job_id')
-curl -fsS "$API_URL/jobs/${COMP_JOB_ID}/challenge?tenant_id=tenant-a&env=prod" > "$TMP/comp-challenge.json"
+# An authenticated console user (insider) can read the challenge/job body but
+# cannot mint WebAuthn assertions — the drill signs an approval-less envelope.
+curl -fsS "$API_URL/jobs/${COMP_JOB_ID}/challenge?tenant_id=tenant-a&principal=${APPROVER_PRINCIPAL}" > "$TMP/comp-challenge.json"
 jq '{body:.job_body, approvals:[]}' "$TMP/comp-challenge.json" > "$TMP/comp-sign-request.json"
 curl -fsS --cacert "$LAB/pki/ca.pem" \
   --cert "$LAB/pki/api-client.pem" --key "$LAB/pki/api-client.key" \

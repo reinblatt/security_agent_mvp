@@ -15,9 +15,13 @@ const params = new URLSearchParams(location.search);
 const pathMatch = location.pathname.match(/^\/jobs\/([^/]+)$/);
 jobIdEl.value = params.get('id') || (pathMatch ? decodeURIComponent(pathMatch[1]) : '');
 const tenantId = params.get('tenant_id') || '';
+// Lab-mode identity fallback: the approval routes require an authenticated
+// principal; in production the authenticating proxy supplies it via headers.
+const principal = params.get('principal') || '';
 function tenantQuery(extra = '') {
   const parts = [];
   if (tenantId) parts.push(`tenant_id=${encodeURIComponent(tenantId)}`);
+  if (principal) parts.push(`principal=${encodeURIComponent(principal)}`);
   if (extra) parts.push(extra);
   return parts.length ? `?${parts.join('&')}` : '';
 }
@@ -121,8 +125,7 @@ async function loadJob() {
 
 async function loadChallenge() {
   const id = jobIdEl.value.trim();
-  const env = envEl.value.trim() || 'prod';
-  const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge${tenantQuery(`env=${encodeURIComponent(env)}`)}`);
+  const r = await fetch(`/jobs/${encodeURIComponent(id)}/challenge${tenantQuery()}`);
   const j = await r.json();
   if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'challenge failed'); }
   challengeEl.textContent = JSON.stringify({ ...j, job_body: '[decoded by console wasm]' }, null, 2);
@@ -131,7 +134,6 @@ async function loadChallenge() {
 
 async function approve() {
   const id = jobIdEl.value.trim();
-  const env = envEl.value.trim() || 'prod';
   if (!id) { setStatus('Missing job id', 'bad'); return; }
   try {
     setStatus('Loading challenge...');
@@ -184,7 +186,7 @@ async function approve() {
     const r = await fetch(`/jobs/${encodeURIComponent(id)}/approve${tenantQuery()}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ env, assertions: [approval] })
+      body: JSON.stringify({ assertions: [approval] })
     });
     const j = await r.json();
     if (!r.ok) { challengeEl.textContent = JSON.stringify(j, null, 2); throw new Error(j.error || 'approval failed'); }

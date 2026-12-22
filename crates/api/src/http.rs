@@ -178,7 +178,8 @@ pub struct AllowCredential {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveRequest {
-    pub env: String,
+    /// The job's environment is taken from the stored record server-side;
+    /// clients must not (and cannot) supply it.
     pub assertions: Vec<Approval>,
 }
 
@@ -659,16 +660,16 @@ async fn get_job(
 async fn console_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(params): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
-    let tenant_id = params
-        .get("tenant_id")
-        .ok_or(HttpError::Api(ApiError::BadRequest(
-            "tenant_id is required".into(),
-        )))?;
+    // The approval console is a browser surface: identity comes from the
+    // authenticated context (headers/Bearer, or the lab-only query fallback),
+    // never from an unauthenticated `tenant_id` parameter alone.
+    let (_principal, tenant_id) = browser_context(&headers, &state, &params)?;
     let rec = state
         .service
-        .get_job_for_tenant(&id, tenant_id)
+        .get_job_for_tenant(&id, &tenant_id)
         .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
     let mut view = serde_json::json!({
@@ -704,23 +705,18 @@ async fn console_job(
 async fn approval_challenge(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(params): Query<std::collections::BTreeMap<String, String>>,
 ) -> Result<Json<ApprovalChallenge>, HttpError> {
-    let tenant_id = params
-        .get("tenant_id")
-        .ok_or(HttpError::Api(ApiError::BadRequest(
-            "tenant_id is required".into(),
-        )))?;
+    let (_principal, tenant_id) = browser_context(&headers, &state, &params)?;
     let rec = state
         .service
-        .get_job_for_tenant(&id, tenant_id)
+        .get_job_for_tenant(&id, &tenant_id)
         .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
-    let now = params
-        .get("now")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or_else(now);
-    let (body, challenge) = state.service.prepare_approval(&id, now).await?;
+    // Server time only: a caller-supplied `now` could mint an already-expired
+    // (or far-future) JobBody for the authenticator to sign.
+    let (body, challenge) = state.service.prepare_approval(&id, now()).await?;
     let (rp_id, origin) = match state.service.webauthn_config() {
         Some(cfg) => (Some(cfg.0), Some(cfg.1)),
         None => (None, None),
@@ -748,22 +744,21 @@ async fn approval_challenge(
 async fn approve_job(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(params): Query<std::collections::BTreeMap<String, String>>,
     Json(req): Json<ApproveRequest>,
 ) -> Result<Json<JobRecord>, HttpError> {
-    let tenant_id = params
-        .get("tenant_id")
-        .ok_or(HttpError::Api(ApiError::BadRequest(
-            "tenant_id is required".into(),
-        )))?;
+    let (_principal, tenant_id) = browser_context(&headers, &state, &params)?;
     let _ = state
         .service
-        .get_job_for_tenant(&id, tenant_id)
+        .get_job_for_tenant(&id, &tenant_id)
         .await?
         .ok_or(HttpError::Api(ApiError::NotFound))?;
+    // env is taken from the stored job record inside approve_with_assertions;
+    // the request carries only the WebAuthn assertions.
     let (body, approvals) = state
         .service
-        .approve_with_assertions(&id, &req.env, now(), &req.assertions)
+        .approve_with_assertions(&id, now(), &req.assertions)
         .await?;
     let envelope = sign_via_signer(&state, &body, &approvals).await?;
     let rec = state
@@ -1152,7 +1147,11 @@ mod tests {
             "/jobs/{}/view?tenant_id=t1",
             body["job_id"].as_str().unwrap()
         );
-        let (status, view) = get(&app, &uri, None).await;
+        // Unauthenticated callers are refused; the console routes require an
+        // authenticated principal (headers here; query fallback only in lab).
+        let (status, _) = get(&app, &uri, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, view) = get(&app, &uri, Some(r#"{"kind":"human","id":"alice"}"#)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(view["action"], "restart_service");
         assert_eq!(view["agent_id"], "a1");
