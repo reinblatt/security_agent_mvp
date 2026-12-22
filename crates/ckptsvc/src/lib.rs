@@ -85,10 +85,7 @@ impl CheckpointService {
     /// publish store. Versions are append-only per tenant: re-publishing an
     /// existing version is a conflict, never an overwrite — the store is the
     /// tamper-evidence anchor, so history must be immutable.
-    pub fn publish(
-        &self,
-        checkpoint: &AuditCheckpoint,
-    ) -> Result<SignedCheckpoint, CkptError> {
+    pub fn publish(&self, checkpoint: &AuditCheckpoint) -> Result<SignedCheckpoint, CkptError> {
         if !valid_tenant(&checkpoint.tenant_id) {
             return Err(CkptError::BadRequest("invalid tenant_id"));
         }

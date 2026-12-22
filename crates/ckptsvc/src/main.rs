@@ -30,22 +30,14 @@ fn usage() -> ExitCode {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let (
-        Some(addr),
-        Some(cert),
-        Some(key),
-        Some(client_ca),
-        Some(key_file),
-        Some(publish_dir),
-    ) = (
+    let (Some(addr), Some(cert), Some(key), Some(client_ca), Some(key_file), Some(publish_dir)) = (
         arg_value(&args, "--addr"),
         arg_value(&args, "--cert"),
         arg_value(&args, "--key"),
         arg_value(&args, "--client-ca"),
         arg_value(&args, "--key-file"),
         arg_value(&args, "--publish-dir"),
-    )
-    else {
+    ) else {
         return usage();
     };
     let addr: SocketAddr = match addr.parse() {

@@ -170,9 +170,10 @@ where
                         Err(CkptError::Conflict(m)) => {
                             ("409 Conflict", format!("{{\"error\":\"{m}\"}}"))
                         }
-                        Err(CkptError::Io(e)) => {
-                            ("500 Internal Server Error", format!("{{\"error\":\"{e}\"}}"))
-                        }
+                        Err(CkptError::Io(e)) => (
+                            "500 Internal Server Error",
+                            format!("{{\"error\":\"{e}\"}}"),
+                        ),
                         Err(CkptError::Trust(e)) => (
                             "500 Internal Server Error",
                             format!("{{\"error\":\"{e}\"}}"),
