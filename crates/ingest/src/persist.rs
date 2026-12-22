@@ -49,6 +49,9 @@ pub(crate) struct PersistedState {
     pub audit_heads: BTreeMap<String, AuditHead>,
     pub audit_entries: BTreeMap<String, Vec<AuditEntry>>,
     pub inventory: BTreeMap<String, InventorySnapshot>,
+    /// Highest §13 checkpoint version published per tenant.
+    #[serde(default)]
+    pub checkpoint_versions: BTreeMap<String, u64>,
 }
 
 /// Durable-state backend selected by `--state-dir` or `--database-url`.

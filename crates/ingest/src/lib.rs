@@ -13,6 +13,7 @@
 
 pub mod audit;
 mod ca_client;
+mod checkpoint;
 mod persist;
 pub mod server;
 pub mod tls;
@@ -47,6 +48,10 @@ pub enum IngestError {
     CaUpstream(String),
     #[error("ca rejected: {0}")]
     CaRejected(String),
+    #[error("checkpoint upstream: {0}")]
+    CkptUpstream(String),
+    #[error("checkpoint rejected: {0}")]
+    CkptRejected(String),
     #[error("audit rejected: {0}")]
     AuditRejected(#[from] audit::AuditReject),
 }
@@ -115,6 +120,12 @@ pub struct IngestService {
     /// either a `--state-dir` JSON snapshot or a `--database-url` Postgres
     /// row. `None` keeps the service fully in-memory.
     backend: Option<persist::Backend>,
+    /// Remote `ckptsvc` client for §13 audit checkpoints (`--checkpoint-url`).
+    /// `None` disables checkpointing entirely.
+    checkpoint_client: Option<checkpoint::CheckpointClient>,
+    /// Highest checkpoint version published per tenant — persisted so a
+    /// restart never reuses a version (ckptsvc treats re-publish as conflict).
+    checkpoint_versions: BTreeMap<String, u64>,
 }
 
 /// Latest inventory report an agent posted (`/agent/result` for an
@@ -147,6 +158,8 @@ impl IngestService {
             inventory: BTreeMap::new(),
             module_stats: BTreeMap::new(),
             backend: None,
+            checkpoint_client: None,
+            checkpoint_versions: BTreeMap::new(),
         }
     }
 
@@ -198,6 +211,7 @@ impl IngestService {
         self.audit_heads = state.audit_heads;
         self.audit_entries = state.audit_entries;
         self.inventory = state.inventory;
+        self.checkpoint_versions = state.checkpoint_versions;
     }
 
     fn snapshot(&self) -> persist::PersistedState {
@@ -210,6 +224,7 @@ impl IngestService {
             audit_heads: self.audit_heads.clone(),
             audit_entries: self.audit_entries.clone(),
             inventory: self.inventory.clone(),
+            checkpoint_versions: self.checkpoint_versions.clone(),
         }
     }
 
@@ -630,6 +645,96 @@ impl IngestService {
     pub fn list_agents(&self) -> Vec<pki::EnrollmentRecord> {
         self.store.agents().cloned().collect()
     }
+
+    /// Enable §13 audit checkpoints via remote `ckptsvc` (`--checkpoint-url`
+    /// + `--checkpoint-tls-*`). The mTLS identity's SPIFFE SAN must be one of
+    /// ckptsvc's `--client-san` values.
+    pub fn set_checkpoint_remote(
+        &mut self,
+        url: &str,
+        ca_pem: &[u8],
+        cert_pem: &[u8],
+        key_pem: &[u8],
+    ) -> Result<(), IngestError> {
+        self.checkpoint_client = Some(
+            checkpoint::CheckpointClient::new(url, ca_pem, cert_pem, key_pem)
+                .map_err(IngestError::CkptUpstream)?,
+        );
+        Ok(())
+    }
+
+    /// Build the next checkpoint for every tenant with enrolled agents.
+    /// `last_seq_per_agent` covers agents with at least one accepted audit
+    /// entry; the Merkle leaves are those agents' head hashes. Tenants with
+    /// no audit yet still get a checkpoint (empty commitment) so the hourly
+    /// cadence proves liveness, not just activity.
+    pub fn pending_checkpoints(&self) -> Vec<trust::AuditCheckpoint> {
+        let Some(_) = &self.checkpoint_client else {
+            return Vec::new();
+        };
+        // tenant -> agent_ids (enrolled agents only; revoked agents' verified
+        // history is still committed — revocation does not erase evidence).
+        let mut tenants: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for rec in self.store.agents() {
+            tenants
+                .entry(rec.tenant_id.clone())
+                .or_default()
+                .push(rec.agent_id.clone());
+        }
+        let now = now_unix();
+        tenants
+            .into_iter()
+            .map(|(tenant, agent_ids)| {
+                let mut last_seq = BTreeMap::new();
+                let mut heads = Vec::new();
+                for agent_id in &agent_ids {
+                    if let Some(head) = self.audit_heads.get(agent_id) {
+                        last_seq.insert(agent_id.clone(), head.seq);
+                        if let Ok(bytes) = hex::decode(&head.hash) {
+                            if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
+                                heads.push(*arr);
+                            }
+                        }
+                    }
+                }
+                let version = self.checkpoint_versions.get(&tenant).copied().unwrap_or(0) + 1;
+                trust::AuditCheckpoint::new(tenant, version, now, last_seq, &heads)
+            })
+            .collect()
+    }
+
+    /// Record that a checkpoint was durably published for `tenant_id`
+    /// (fresh sign or already-present version) and bump its version counter.
+    pub fn checkpoint_posted(&mut self, tenant_id: &str) -> Result<(), IngestError> {
+        *self.checkpoint_versions.entry(tenant_id.to_string()).or_insert(0) += 1;
+        self.persist()?;
+        Ok(())
+    }
+
+    /// Post every pending checkpoint to ckptsvc. Returns the number
+    /// successfully published; failures are reported per-tenant and do not
+    /// bump that tenant's version (retried next tick).
+    pub fn run_checkpoint_cycle(&mut self) -> Result<usize, IngestError> {
+        let Some(client) = &self.checkpoint_client else {
+            return Ok(0);
+        };
+        let pending = self.pending_checkpoints();
+        let mut posted = 0;
+        for cp in pending {
+            // Clone the client handle out of the borrow: `post` is &self on
+            // the client while `checkpoint_posted` needs &mut self.
+            let client = client.clone();
+            match client.post(&cp) {
+                Ok(_) => {
+                    self.checkpoint_posted(&cp.tenant_id)?;
+                    posted += 1;
+                }
+                Err(e) => eprintln!("[ingest] checkpoint {} v{}: {e}", cp.tenant_id, cp.version),
+            }
+        }
+        Ok(posted)
+    }
+
 
     /// `/enroll` is served on a listener without client-cert auth but requires a
     /// valid one-time token. The agent_id must already be derived from the key
