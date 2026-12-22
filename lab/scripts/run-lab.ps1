@@ -38,7 +38,11 @@ if ($BuildOnly) {
 Write-Host "[lab] resetting mutable state volumes (labstate/oidcstate kept)"
 docker compose -f $compose down
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-docker volume rm lab_enrollstate lab_agentstate lab_ingeststate lab_targetsstate 2>$null
+# Remove only volumes that exist (compose may not have created all of them
+# yet); lab_labstate/lab_oidcstate are intentionally kept.
+docker volume ls -q --filter "name=^lab_" |
+  Where-Object { $_ -notin @('lab_labstate', 'lab_oidcstate') } |
+  ForEach-Object { docker volume rm $_ | Out-Null }
 
 Write-Host "[lab] starting bounded core lab (db, init, ingest, signer, api, enroll agent)"
 docker compose -f $compose up -d db init ca ingest signer api api-oidc jwks agent-enroll agent-ubuntu-staging mirror

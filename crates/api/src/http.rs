@@ -854,9 +854,7 @@ fn ingest_admin_base(state: &ApiState) -> Result<String, HttpError> {
     up.url
         .strip_suffix("/inventory")
         .map(str::to_string)
-        .ok_or_else(|| {
-            HttpError::Upstream("ingest inventory URL must end in /inventory".into())
-        })
+        .ok_or_else(|| HttpError::Upstream("ingest inventory URL must end in /inventory".into()))
 }
 
 async fn ingest_admin(
@@ -871,11 +869,16 @@ async fn ingest_admin(
     if let Some(b) = body {
         req = req.json(b);
     }
-    let resp = req.send().await.map_err(|e| HttpError::Upstream(e.to_string()))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| HttpError::Upstream(e.to_string()))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(HttpError::Upstream(format!("ingest {path}: {status} {text}")));
+        return Err(HttpError::Upstream(format!(
+            "ingest {path}: {status} {text}"
+        )));
     }
     serde_json::from_str(&text).map_err(|e| HttpError::Upstream(e.to_string()))
 }
@@ -910,9 +913,7 @@ async fn admin_create_token(
     let (p, tenant) = browser_context(&headers, &state, &params)?;
     state.service.authorize(&p, &Permission::TokensCreate)?;
     if body.tenant_id != tenant {
-        return Err(HttpError::Api(ApiError::Rbac(
-            crate::RbacError::Denied,
-        )));
+        return Err(HttpError::Api(ApiError::Rbac(crate::RbacError::Denied)));
     }
     let req = proto::AdminTokenRequest {
         tenant_id: body.tenant_id,

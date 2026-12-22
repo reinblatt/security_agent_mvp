@@ -17,7 +17,7 @@ use agent_actions::{self, patch};
 use proto::{ActionParams, Envelope, JobBody, JobResultReport};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use trust::{ApproverSet, PolicyBundle, SignedMetadata, Trust};
+use trust::{ApproverSet, PolicyBundle, Trust};
 
 /// Static configuration for one daemon instance (all paths are files).
 #[derive(Clone, Debug)]
@@ -612,11 +612,9 @@ impl Daemon {
             policy.version,
             approvers.version
         );
-        self.material.processor.update_material(
-            trust.clone(),
-            policy.clone(),
-            approvers.clone(),
-        );
+        self.material
+            .processor
+            .update_material(trust.clone(), policy.clone(), approvers.clone());
         self.material.trust = trust.clone();
         self.material.policy = policy;
         self.material.approvers = approvers;

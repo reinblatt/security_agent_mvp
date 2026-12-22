@@ -822,6 +822,55 @@ DISP_CODE=$(curl -sS --noproxy '*' --connect-timeout 5 \
 [ "$DISP_CODE" = "400" ] && pass "revoked agent cannot be dispatched to (HTTP $DISP_CODE)" \
   || fail "dispatch to revoked agent got HTTP $DISP_CODE"
 
+echo "[e2e] live trust refresh: signed policy update + rollback protection (§6.3)"
+# The mirror serves signed trust docs at /trust/ (truststate volume, mounted
+# rw for this runner). Both daemon agents poll --trust-secs=5 and adopt only
+# verified, strictly-newer docs; adopted docs persist under {state}/trust/.
+POLICY_KEY="$LAB/trust/keys/policy.json"
+jq -r '.payload' "$LAB/trust/policy.signed.json" | base64 -d > "$TMP/policy-payload.json"
+jq '.version = 2' "$TMP/policy-payload.json" > "$TMP/policy-v2.json"
+keyctl sign-metadata --key "$POLICY_KEY" --role policy \
+  --in "$TMP/policy-v2.json" --out "$TMP/policy-v2.signed.json"
+# The other two docs must exist at the endpoint; publish unchanged copies.
+cp "$LAB/trust/root.json" /trust/root.json
+cp "$LAB/trust/approvers.signed.json" /trust/approvers.signed.json
+cp "$TMP/policy-v2.signed.json" /trust/policy.signed.json
+
+policy_version() { # $1 = state volume mount (/enrollstate or /agentstate)
+  jq -r '.payload' "$1/trust/policy.signed.json" 2>/dev/null | base64 -d 2>/dev/null \
+    | jq -r '.version' 2>/dev/null || echo 0
+}
+V2_SEEN=0
+for i in $(seq 1 40); do
+  if [ "$(policy_version /enrollstate)" = "2" ] && [ "$(policy_version /agentstate)" = "2" ]; then
+    V2_SEEN=1; break
+  fi
+  sleep 1
+done
+[ "$V2_SEEN" = 1 ] \
+  && pass "agents adopted signed policy v2 via live refresh" \
+  || fail "policy v2 not adopted (enroll=$(policy_version /enrollstate) staging=$(policy_version /agentstate))"
+
+# Rollback protection: republish the ORIGINAL v1 doc — a replay must not
+# downgrade the applied v2 on either agent.
+cp "$LAB/trust/policy.signed.json" /trust/policy.signed.json
+sleep 12
+[ "$(policy_version /enrollstate)" = "2" ] && [ "$(policy_version /agentstate)" = "2" ] \
+  && pass "replayed policy v1 rejected — no downgrade" \
+  || fail "policy downgrade accepted (enroll=$(policy_version /enrollstate) staging=$(policy_version /agentstate))"
+
+# Forgery: a v3 doc signed by the WRONG role key must fail verification.
+jq '.version = 3' "$TMP/policy-payload.json" > "$TMP/policy-v3.json"
+keyctl sign-metadata --key "$LAB/trust/keys/module-signer.json" --role policy \
+  --in "$TMP/policy-v3.json" --out "$TMP/policy-v3-evil.signed.json"
+cp "$TMP/policy-v3-evil.signed.json" /trust/policy.signed.json
+sleep 12
+[ "$(policy_version /enrollstate)" = "2" ] && [ "$(policy_version /agentstate)" = "2" ] \
+  && pass "wrong-key policy v3 rejected — signature verification holds" \
+  || fail "forged policy adopted (enroll=$(policy_version /enrollstate) staging=$(policy_version /agentstate))"
+# Restore the good v2 doc so later sections see a consistent mirror state.
+cp "$TMP/policy-v2.signed.json" /trust/policy.signed.json
+
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim
 # (control-plane mTLS, same as /dispatch), and verify nothing was lost when the

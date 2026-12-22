@@ -48,3 +48,4 @@ lab-keystore = ["crypto/lab-keystore"]
 [dev-dependencies]
 signer.workspace = true
 rand.workspace = true
+tempfile = "3.10"

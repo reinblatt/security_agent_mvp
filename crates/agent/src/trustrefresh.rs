@@ -178,23 +178,21 @@ impl TrustRefresher {
     /// GET `{base}/{name}` for each trust doc. Any transport/parse failure
     /// aborts the whole cycle — a partial refresh is never applied.
     pub async fn fetch(&self) -> Result<TrustDocs, String> {
-        let get = |name: &str| {
-            let url = format!("{}/{name}", self.base);
-            let fetcher = &self.fetcher;
-            async move {
-                let bytes = fetcher
-                    .get_bytes(None, &url)
-                    .await
-                    .map_err(|e| format!("{name} fetch: {e}"))?;
-                serde_json::from_slice::<SignedMetadata>(&bytes)
-                    .map_err(|e| format!("{name} parse: {e}"))
-            }
-        };
         Ok(TrustDocs {
-            root: get("root.json").await?,
-            policy: get("policy.signed.json").await?,
-            approvers: get("approvers.signed.json").await?,
+            root: self.get_doc("root.json").await?,
+            policy: self.get_doc("policy.signed.json").await?,
+            approvers: self.get_doc("approvers.signed.json").await?,
         })
+    }
+
+    async fn get_doc(&self, name: &str) -> Result<SignedMetadata, String> {
+        let url = format!("{}/{name}", self.base);
+        let bytes = self
+            .fetcher
+            .get_bytes(None, &url)
+            .await
+            .map_err(|e| format!("{name} fetch: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("{name} parse: {e}"))
     }
 
     /// Atomically persist an adopted doc (tmp + rename).
@@ -205,5 +203,229 @@ impl TrustRefresher {
         let tmp = self.dir.join(format!("{name}.tmp"));
         std::fs::write(&tmp, &bytes)?;
         std::fs::rename(&tmp, &path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::Action;
+    use std::collections::BTreeMap;
+    use trust::{
+        ApproverSet, PolicyBundle, RoleKeys, RootMetadata, ROLE_APPROVER_SET, ROLE_POLICY,
+        ROLE_ROOT,
+    };
+
+    const NOW: i64 = 1_700_000_000;
+
+    struct Fixture {
+        root_key: crypto::HybridSecretKey,
+        policy_key: crypto::HybridSecretKey,
+        approver_key: crypto::HybridSecretKey,
+        root: SignedMetadata,
+        policy_v1: SignedMetadata,
+        approvers_v1: SignedMetadata,
+    }
+
+    fn fixture() -> Fixture {
+        let root_key = crypto::HybridSecretKey::generate();
+        let policy_key = crypto::HybridSecretKey::generate();
+        let approver_key = crypto::HybridSecretKey::generate();
+        let mut roles = BTreeMap::new();
+        roles.insert(
+            ROLE_ROOT.to_string(),
+            RoleKeys::single_hybrid(&root_key.public_key()),
+        );
+        roles.insert(
+            ROLE_POLICY.to_string(),
+            RoleKeys::single_hybrid(&policy_key.public_key()),
+        );
+        roles.insert(
+            ROLE_APPROVER_SET.to_string(),
+            RoleKeys::single_hybrid(&approver_key.public_key()),
+        );
+        let root_meta = RootMetadata {
+            version: 1,
+            expires_at: 4_102_444_800,
+            roles,
+            tls_spki_pins: vec![],
+        };
+        let root =
+            SignedMetadata::sign(&root_meta, ROLE_ROOT, std::slice::from_ref(&root_key)).unwrap();
+        let policy_v1 = SignedMetadata::sign(
+            &PolicyBundle {
+                version: 1,
+                tenant_id: "tenant-a".into(),
+                env: "prod".into(),
+                allowed_actions: vec![Action::Inventory],
+                allowed_services: vec![],
+                allowed_files: vec![],
+                allowed_patch_scopes: vec![],
+                allowed_packages: vec![],
+            },
+            ROLE_POLICY,
+            std::slice::from_ref(&policy_key),
+        )
+        .unwrap();
+        let approvers_v1 = SignedMetadata::sign(
+            &ApproverSet {
+                version: 1,
+                tenant_id: "tenant-a".into(),
+                approvers: vec![],
+                env_thresholds: BTreeMap::new(),
+                rp_id: "lab".into(),
+                origin: "https://console.lab".into(),
+            },
+            ROLE_APPROVER_SET,
+            std::slice::from_ref(&approver_key),
+        )
+        .unwrap();
+        Fixture {
+            root_key,
+            policy_key,
+            approver_key,
+            root,
+            policy_v1,
+            approvers_v1,
+        }
+    }
+
+    fn write(path: &Path, doc: &SignedMetadata) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(doc).unwrap()).unwrap();
+    }
+
+    /// A policy doc at `version`, signed by `key` under `role`.
+    fn policy_doc(version: u64, key: &crypto::HybridSecretKey) -> SignedMetadata {
+        SignedMetadata::sign(
+            &PolicyBundle {
+                version,
+                tenant_id: "tenant-a".into(),
+                env: "prod".into(),
+                allowed_actions: vec![Action::Inventory],
+                allowed_services: vec![],
+                allowed_files: vec![],
+                allowed_patch_scopes: vec![],
+                allowed_packages: vec![],
+            },
+            ROLE_POLICY,
+            std::slice::from_ref(key),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn load_applied_prefers_persisted_newer_version() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let boot = dir.path().join("boot");
+        let trust_dir = dir.path().join("state/trust");
+        write(&boot.join("root.json"), &f.root);
+        write(&boot.join("policy.signed.json"), &f.policy_v1);
+        write(&boot.join("approvers.signed.json"), &f.approvers_v1);
+        // Simulate a prior refresh: persisted policy v2.
+        let refresher = TrustRefresher::new(&dir.path().join("state"), "http://unused");
+        refresher
+            .persist_doc("policy.signed.json", &policy_doc(2, &f.policy_key))
+            .unwrap();
+
+        let (_, policy, _, _) = load_applied(
+            &boot.join("root.json"),
+            &boot.join("policy.signed.json"),
+            &boot.join("approvers.signed.json"),
+            &trust_dir,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(policy.version, 2);
+    }
+
+    #[test]
+    fn load_applied_rejects_forged_persisted_doc() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let boot = dir.path().join("boot");
+        let trust_dir = dir.path().join("state/trust");
+        write(&boot.join("root.json"), &f.root);
+        write(&boot.join("policy.signed.json"), &f.policy_v1);
+        write(&boot.join("approvers.signed.json"), &f.approvers_v1);
+        // Persisted doc claims v99 but is signed by a foreign key.
+        let evil = crypto::HybridSecretKey::generate();
+        let refresher = TrustRefresher::new(&dir.path().join("state"), "http://unused");
+        refresher
+            .persist_doc("policy.signed.json", &policy_doc(99, &evil))
+            .unwrap();
+
+        let (_, policy, _, _) = load_applied(
+            &boot.join("root.json"),
+            &boot.join("policy.signed.json"),
+            &boot.join("approvers.signed.json"),
+            &trust_dir,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(policy.version, 1);
+    }
+
+    #[test]
+    fn load_applied_adopts_rotated_root() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let boot = dir.path().join("boot");
+        let trust_dir = dir.path().join("state/trust");
+        write(&boot.join("root.json"), &f.root);
+        write(&boot.join("policy.signed.json"), &f.policy_v1);
+        write(&boot.join("approvers.signed.json"), &f.approvers_v1);
+
+        // TUF-style rotation: v2 root lists a NEW root key, signed by both
+        // old and new (old authorizes, new self-certifies).
+        let new_root_key = crypto::HybridSecretKey::generate();
+        let mut roles = BTreeMap::new();
+        roles.insert(
+            ROLE_ROOT.to_string(),
+            RoleKeys::single_hybrid(&new_root_key.public_key()),
+        );
+        roles.insert(
+            ROLE_POLICY.to_string(),
+            RoleKeys::single_hybrid(&f.policy_key.public_key()),
+        );
+        roles.insert(
+            ROLE_APPROVER_SET.to_string(),
+            RoleKeys::single_hybrid(&f.approver_key.public_key()),
+        );
+        let root_v2 = RootMetadata {
+            version: 2,
+            expires_at: 4_102_444_800,
+            roles,
+            tls_spki_pins: vec![],
+        };
+        let signed_v2 =
+            SignedMetadata::sign(&root_v2, ROLE_ROOT, &[f.root_key.clone(), new_root_key]).unwrap();
+        let refresher = TrustRefresher::new(&dir.path().join("state"), "http://unused");
+        refresher.persist_doc("root.json", &signed_v2).unwrap();
+
+        let (trust, _, _, _) = load_applied(
+            &boot.join("root.json"),
+            &boot.join("policy.signed.json"),
+            &boot.join("approvers.signed.json"),
+            &trust_dir,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(trust.root().version, 2);
+    }
+
+    #[test]
+    fn persist_doc_roundtrips() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let refresher = TrustRefresher::new(&dir.path().join("state"), "http://unused");
+        refresher
+            .persist_doc("policy.signed.json", &f.policy_v1)
+            .unwrap();
+        let back = read_signed(&refresher.dir.join("policy.signed.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.payload, f.policy_v1.payload);
     }
 }

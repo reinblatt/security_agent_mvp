@@ -170,6 +170,10 @@ services:
     networks: [agents]
     volumes:
       - targetsstate:/usr/share/nginx/html:ro
+      # Signed trust docs (root/policy/approvers) served for agent live
+      # refresh (§6.3); test-runner publishes updates here.
+      - truststate:/srv/trust:ro
+      - ./mirror/default.conf:/etc/nginx/conf.d/default.conf:ro
 
   # Serves the OIDC JWKS document to api-oidc. The volume holds only the
   # public JWK set; RSA signing keys stay in labstate (never web-served).
@@ -225,7 +229,9 @@ services:
           --poll-secs 2 \
           --inventory-secs 30 \
           --targets-url http://mirror/targets.json \
-          --update-secs 3
+          --update-secs 3 \
+          --trust-url http://mirror/trust \
+          --trust-secs 5
 
   # Agent that performs real §8 first-boot enrollment at container start:
   # `agent enroll` (token + CSR -> issued cert on the writable volume), then
@@ -279,7 +285,9 @@ services:
           --poll-secs 2 \
           --inventory-secs 30 \
           --targets-url http://mirror/targets.json \
-          --update-secs 3
+          --update-secs 3 \
+          --trust-url http://mirror/trust \
+          --trust-secs 5
 
   agent-ubuntu-prod:
     image: safe-endpoint-agent-ubuntu:local
@@ -399,6 +407,9 @@ services:
       # Publish/revoke targets for the canary acceptance section; module
       # signer key is read from /lab/trust (labstate, mounted above).
       - targetsstate:/targets
+      # Signed trust docs published for the agent refresh acceptance
+      # section (rw — the e2e writes updated signed metadata here).
+      - truststate:/trust
     networks: [agents, mgmt]
 
 volumes:
@@ -407,6 +418,7 @@ volumes:
   enrollstate:
   oidcstate:
   targetsstate:
+  truststate:
 
 networks:
   mgmt:

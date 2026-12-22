@@ -1050,17 +1050,12 @@ mod tests {
         // The minted token enrolls a new agent through the normal path.
         svc.enroll(&req(&token, "A2"), 1001).unwrap();
         let san2 = pki::agent_san_uri("safe-endpoint.local", "t1", "A2");
-        assert_eq!(
-            svc.authenticate_client(Some(&san2)).unwrap().agent_id,
-            "A2"
-        );
+        assert_eq!(svc.authenticate_client(Some(&san2)).unwrap().agent_id, "A2");
 
         // Revocation cuts the agent off: auth, dispatch, renew all refuse.
         svc.revoke_agent("A2").unwrap();
         assert!(svc.authenticate_client(Some(&san2)).is_err());
-        assert!(svc
-            .enqueue_job("A2", envelope_for("job-r1"))
-            .is_err());
+        assert!(svc.enqueue_job("A2", envelope_for("job-r1")).is_err());
         assert!(svc.revoke_agent("NOPE").is_err());
 
         // The admin listing reflects both agents and the revocation.
