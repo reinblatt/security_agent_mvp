@@ -9,6 +9,7 @@ members = [
     "crates/api",
     "crates/signer",
     "crates/casvc",
+    "crates/ckptsvc",
     "crates/console",
     "crates/pki",
     "crates/keyctl",

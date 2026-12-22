@@ -525,6 +525,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ckptsvc"
+version = "0.1.0"
+dependencies = [
+ "crypto",
+ "pki",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "trust",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
