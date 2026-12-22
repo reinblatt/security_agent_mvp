@@ -15,10 +15,41 @@ set -euo pipefail
 OUT="${1:-/lab}"
 mkdir -p "$OUT/pki" "$OUT/agent" "$OUT/ingest"
 
+# Control-plane client identity for ingest's mTLS listener (§7.3): the API
+# (job dispatch + inventory proxy) and the e2e runner (results/audit reads,
+# module stats, restart drill) authenticate with this cert. Ingest authorizes
+# the SPIFFE SAN via --control-plane-san; it is never an agent identity, so
+# agent routes reject it and vice versa. Idempotent: signed by the stable
+# lab CA, so it can be (re)issued on already-initialized volumes.
+issue_control_plane() {
+  mkdir -p "$OUT/control-plane"
+  # -CAserial needs an existing serial file; the first -CAcreateserial in
+  # pki/ normally created it, but don't depend on cwd or prior state.
+  [ -f "$OUT/pki/ca.srl" ] || openssl rand -hex 16 | tr -d '\n' > "$OUT/pki/ca.srl"
+  cat > "$OUT/control-plane/client.ext" <<EOF
+subjectAltName=URI:spiffe://safe-endpoint.local/service/control-plane
+extendedKeyUsage=clientAuth
+keyUsage=digitalSignature
+EOF
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$OUT/control-plane/client.key" -out "$OUT/control-plane/client.csr" \
+    -nodes -subj "/CN=control-plane" >/dev/null 2>&1
+  openssl x509 -req -in "$OUT/control-plane/client.csr" \
+    -CA "$OUT/pki/ca.pem" -CAkey "$OUT/pki/ca.key" -CAserial "$OUT/pki/ca.srl" \
+    -out "$OUT/control-plane/client.pem" -days 30 -sha256 \
+    -extfile "$OUT/control-plane/client.ext" >/dev/null 2>&1
+  chmod 600 "$OUT/control-plane/client.key"
+}
+
 # Init is once-per-volume: regenerating the CA/trust material on every `up`
 # would invalidate certs held by long-running services. Wipe the volume
-# (`compose down -v`) for a fresh lab.
+# (`compose down -v`) for a fresh lab. Identities added after first init are
+# backfilled against the stable CA.
 if [ -f "$OUT/.initialized" ]; then
+  if [ ! -f "$OUT/control-plane/client.pem" ] && [ -f "$OUT/pki/ca.pem" ]; then
+    issue_control_plane
+    echo "[lab-init] backfilled control-plane client cert"
+  fi
   echo "[lab-init] already initialized, skipping"
   exit 0
 fi
@@ -148,12 +179,7 @@ cat > "$OUT/ingest/bootstrap-agent.json" <<EOF
 }
 EOF
 
-# Lab-only dispatch token guarding POST /dispatch on the ingest enroll
-# listener (control-plane -> agent job shim until internal mTLS dispatch
-# exists). test-runner reads this to push signed envelopes.
-DISPATCH_TOKEN=$(openssl rand -hex 32)
-echo -n "$DISPATCH_TOKEN" > "$OUT/ingest/dispatch-token"
-chmod 600 "$OUT/ingest/dispatch-token"
+issue_control_plane
 
 # Second single-use enrollment token for the agent-enroll lab service, which
 # exercises the real `agent enroll` -> `agent run` bootstrap path. The agent

@@ -738,7 +738,7 @@ pub struct ModuleReport {
 }
 
 /// Aggregated per-(agent, module, version) rollout counters, served to the
-/// control plane by `GET /module-stats` (lab dispatch-token guard).
+/// control plane by `GET /module-stats` (mTLS control-plane SAN gate).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleStat {

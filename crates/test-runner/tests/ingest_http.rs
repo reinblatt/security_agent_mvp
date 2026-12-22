@@ -253,7 +253,7 @@ async fn enroll_then_mtls_renew_and_jobs() {
     });
     let s2 = server.clone();
     let t2 = tokio::spawn(async move {
-        let _ = s2.serve_mtls(mtls_listener, tls_files2).await;
+        let _ = s2.serve_mtls(mtls_listener, tls_files2, Vec::new()).await;
     });
 
     // enroll over TLS (no client auth)
@@ -300,11 +300,9 @@ async fn enroll_then_mtls_renew_and_jobs() {
     assert!(status.contains("200"), "{status} {resp}");
     assert!(resp.contains("\"jobs\":[]"));
 
-    // --- dispatch -> jobs -> result flow (lab shim on the enroll listener) ---
-    // Rebuild the service with a dispatch token: the server above shares the
-    // same IngestServer, so set the token before spawning? The service is
-    // already running; dispatch is disabled without a token. This test covers
-    // the disabled path here; the enabled path is in dispatch_flow_enabled.
+    // --- control-plane routes are not on the enroll listener ---
+    // /dispatch moved to the mTLS listener behind a configured control-plane
+    // SAN; on the enroll listener it does not exist at all.
     let (status, _) = http_post(
         enroll_addr,
         noauth.clone(),
@@ -313,8 +311,8 @@ async fn enroll_then_mtls_renew_and_jobs() {
     )
     .await;
     assert!(
-        status.contains("403"),
-        "dispatch without token must be forbidden: {status}"
+        status.contains("404"),
+        "dispatch on enroll listener must not exist: {status}"
     );
 
     t1.abort();
@@ -334,9 +332,12 @@ async fn dispatch_flow_enabled() {
     make_server_cert(&dir, "ca", "server", "localhost");
     let uri = agent_san_uri("example.com", "tenant-a", "AGENT1");
     make_client_cert(&dir, "ca", "client", &uri);
+    // Control-plane identity: a service cert whose SPIFFE SAN is configured
+    // on the mTLS listener — distinct from any agent SAN.
+    let cp_uri = "spiffe://example.com/service/control-plane";
+    make_client_cert(&dir, "ca", "cp-client", cp_uri);
 
     let mut svc = IngestService::new("trust-bundle-pem");
-    svc.set_dispatch_token(Some("lab-dispatch-token".into()));
     // Pre-enroll AGENT1 directly (cert already issued out-of-band, as in lab).
     svc.insert_agent(pki::EnrollmentRecord {
         agent_id: "AGENT1".into(),
@@ -374,10 +375,16 @@ async fn dispatch_flow_enabled() {
     });
     let s2 = server.clone();
     let t2 = tokio::spawn(async move {
-        let _ = s2.serve_mtls(mtls_listener, tls_files2).await;
+        let _ = s2
+            .serve_mtls(
+                mtls_listener,
+                tls_files2,
+                vec!["spiffe://example.com/service/control-plane".to_string()],
+            )
+            .await;
     });
 
-    // Client configs: no-auth for enroll/dispatch, mTLS for agent routes.
+    // Client configs: no-auth for enroll, mTLS for agent + control-plane.
     let mut roots = rustls::RootCertStore::empty();
     let ca_pem = fs::read(dir.join("ca.pem")).unwrap();
     for cert in rustls_pemfile::certs(&mut &ca_pem[..]) {
@@ -391,20 +398,30 @@ async fn dispatch_flow_enabled() {
             .with_root_certificates(roots.clone())
             .with_no_client_auth(),
     );
+    let server_pin =
+        agent::transport::spki_pin_hex_from_cert_pem(&fs::read(dir.join("server.pem")).unwrap())
+            .unwrap();
     let client_files = agent::transport::TransportFiles::load(
         dir.join("ca.pem"),
         dir.join("client.pem"),
         dir.join("client.key"),
-        vec![agent::transport::spki_pin_hex_from_cert_pem(
-            &fs::read(dir.join("server.pem")).unwrap(),
-        )
-        .unwrap()],
+        vec![server_pin.clone()],
         "localhost",
     )
     .unwrap();
     let mtls_cfg = agent::transport::build_client_config(&client_files).unwrap();
+    let cp_files = agent::transport::TransportFiles::load(
+        dir.join("ca.pem"),
+        dir.join("cp-client.pem"),
+        dir.join("cp-client.key"),
+        vec![server_pin],
+        "localhost",
+    )
+    .unwrap();
+    let cp_cfg = agent::transport::build_client_config(&cp_files).unwrap();
 
-    // Dispatch requires the token.
+    // Dispatch requires the control-plane client identity on the mTLS
+    // listener; the enroll listener does not route it at all.
     let envelope = serde_json::json!({
         "envelope_version": 1,
         "payload": "e30=",
@@ -416,24 +433,15 @@ async fn dispatch_flow_enabled() {
         "envelope": envelope,
     })
     .to_string();
-    let (status, _) = http_post_headers(
-        enroll_addr,
-        noauth.clone(),
-        "/dispatch",
-        &[("x-dispatch-token", "wrong")],
-        &dispatch_body,
-    )
-    .await;
-    assert!(status.contains("403"), "wrong token: {status}");
+    let (status, _) = http_post(enroll_addr, noauth.clone(), "/dispatch", &dispatch_body).await;
+    assert!(status.contains("404"), "enroll listener: {status}");
 
-    let (status, resp) = http_post_headers(
-        enroll_addr,
-        noauth.clone(),
-        "/dispatch",
-        &[("x-dispatch-token", "lab-dispatch-token")],
-        &dispatch_body,
-    )
-    .await;
+    // An enrolled agent cert is a valid mTLS client but not a control-plane
+    // identity — the route is not exposed to it.
+    let (status, _) = http_post(mtls_addr, mtls_cfg.clone(), "/dispatch", &dispatch_body).await;
+    assert!(status.contains("404"), "agent cert on /dispatch: {status}");
+
+    let (status, resp) = http_post(mtls_addr, cp_cfg.clone(), "/dispatch", &dispatch_body).await;
     assert!(status.contains("200"), "{status} {resp}");
 
     // Agent polls and receives the envelope.
@@ -459,16 +467,9 @@ async fn dispatch_flow_enabled() {
         http_post(mtls_addr, mtls_cfg.clone(), "/agent/result", &result_body).await;
     assert!(status.contains("200"), "{status} {resp}");
 
-    // Dispatch to the mTLS listener is not routed (404).
-    let (status, _) = http_post_headers(
-        mtls_addr,
-        mtls_cfg.clone(),
-        "/dispatch",
-        &[("x-dispatch-token", "lab-dispatch-token")],
-        &dispatch_body,
-    )
-    .await;
-    assert!(status.contains("404"), "{status}");
+    // Control-plane reads work with the control-plane identity.
+    let (status, resp) = http_get(mtls_addr, cp_cfg.clone(), "/results").await;
+    assert!(status.contains("200"), "{status} {resp}");
 
     t1.abort();
     t2.abort();

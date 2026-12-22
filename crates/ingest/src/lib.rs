@@ -60,10 +60,6 @@ pub struct IngestService {
     results: BTreeMap<String, JobResultReport>,
     /// Which agent each dispatched job_id was queued for (result binding).
     job_agents: BTreeMap<String, String>,
-    /// Lab-only dispatch token guarding `POST /dispatch` on the enroll
-    /// listener. `None` disables the endpoint entirely (production: the
-    /// control plane pushes over internal mTLS instead).
-    dispatch_token: Option<String>,
     /// Last accepted audit-chain head per agent (§13).
     audit_heads: BTreeMap<String, audit::AuditHead>,
     /// Verified audit entries per agent, in upload order.
@@ -103,7 +99,6 @@ impl IngestService {
             jobs: BTreeMap::new(),
             results: BTreeMap::new(),
             job_agents: BTreeMap::new(),
-            dispatch_token: None,
             issuer: None,
             trust_domain: String::new(),
             audit_heads: BTreeMap::new(),
@@ -180,15 +175,6 @@ impl IngestService {
             .ok_or(IngestError::BadRequest("issuer not configured"))?
             .set_cert_ttl_secs(secs)?;
         Ok(())
-    }
-
-    /// Enable the lab-only `POST /dispatch` endpoint. Pass `None` to disable.
-    pub fn set_dispatch_token(&mut self, token: Option<String>) {
-        self.dispatch_token = token;
-    }
-
-    pub fn dispatch_token(&self) -> Option<&str> {
-        self.dispatch_token.as_deref()
     }
 
     /// Queue a signed envelope for an enrolled, unrevoked agent.

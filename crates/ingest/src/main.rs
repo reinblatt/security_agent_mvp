@@ -20,7 +20,7 @@ fn all_arg_values(args: &[String], flag: &str) -> Vec<String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--dispatch-token <tok> | --dispatch-token-file <file>] [--state-dir <dir>]");
+    eprintln!("usage: ingest --enroll-addr <addr> --mtls-addr <addr> --cert <pem> --key <pem> --client-ca <pem> [--trust-bundle <pem>] [--ca-cert <pem> --ca-key <pem> --trust-domain <domain> [--agent-cert-ttl-secs <n>]] [--bootstrap-token <json>] [--bootstrap-agent <json>] [--control-plane-san <spiffe-uri>]... [--state-dir <dir>]");
     ExitCode::from(2)
 }
 
@@ -150,25 +150,17 @@ async fn main() -> ExitCode {
         }
         eprintln!("agent cert ttl override: {secs}s");
     }
-    // Lab-only dispatch shim token. Without it POST /dispatch is disabled.
-    let dispatch_token = match (
-        arg_value(&args, "--dispatch-token"),
-        arg_value(&args, "--dispatch-token-file"),
-    ) {
-        (Some(t), _) => Some(t),
-        (None, Some(path)) => match std::fs::read_to_string(&path) {
-            Ok(contents) => Some(contents.trim().to_string()),
-            Err(e) => {
-                eprintln!("read dispatch token {path}: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        (None, None) => None,
-    };
-    if dispatch_token.is_some() {
-        eprintln!("dispatch endpoint enabled (lab shim)");
+    // Control-plane identities allowed on the mTLS listener for /dispatch,
+    // /results, /inventory, /audit, /module-stats and /admin/restart. These
+    // are SPIFFE URI SANs on client certs issued to control-plane services
+    // (API, rollout controller, ops tooling) — never agent identities.
+    let control_plane_sans = all_arg_values(&args, "--control-plane-san");
+    if !control_plane_sans.is_empty() {
+        eprintln!(
+            "control-plane routes enabled for {} SAN(s)",
+            control_plane_sans.len()
+        );
     }
-    service.set_dispatch_token(dispatch_token);
     let server = IngestServer::new(service);
     let enroll_listener = match tokio::net::TcpListener::bind(&enroll_addr).await {
         Ok(l) => l,
@@ -201,7 +193,8 @@ async fn main() -> ExitCode {
     let s1 = server.clone();
     let s2 = server.clone();
     let enroll_task = tokio::spawn(async move { s1.serve_enroll(enroll_listener, tls1).await });
-    let mtls_task = tokio::spawn(async move { s2.serve_mtls(mtls_listener, tls2).await });
+    let sans = control_plane_sans;
+    let mtls_task = tokio::spawn(async move { s2.serve_mtls(mtls_listener, tls2, sans).await });
     tokio::select! {
         r = enroll_task => eprintln!("enroll listener exited: {r:?}"),
         r = mtls_task => eprintln!("mtls listener exited: {r:?}"),

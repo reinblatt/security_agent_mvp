@@ -32,9 +32,10 @@ impl IngestServer {
             let svc = self.service.clone();
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(stream).await {
-                    // The enroll listener also serves the lab-only, token-
-                    // guarded `POST /dispatch` control-plane shim.
-                    let _ = handle_conn(&mut tls, &svc, None, true).await;
+                    // The enroll listener serves only `/enroll`; control-plane
+                    // routes require the mTLS listener plus a configured
+                    // control-plane peer identity.
+                    let _ = handle_conn(&mut tls, &svc, None, false).await;
                     let _ = tls.shutdown().await;
                 }
             });
@@ -45,16 +46,19 @@ impl IngestServer {
         &self,
         listener: TcpListener,
         tls: ServerTlsFiles,
+        control_plane_sans: Vec<String>,
     ) -> std::io::Result<()> {
         let acceptor = TlsAcceptor::from(build_mtls_server_config(&tls).map_err(io_err)?);
         loop {
             let (stream, _) = listener.accept().await?;
             let acceptor = acceptor.clone();
             let svc = self.service.clone();
+            let sans = control_plane_sans.clone();
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(stream).await {
                     let san = peer_spiffe_uri(&tls);
-                    let _ = handle_conn(&mut tls, &svc, san.as_deref(), false).await;
+                    let control_plane = san.as_deref().is_some_and(|s| sans.iter().any(|c| c == s));
+                    let _ = handle_conn(&mut tls, &svc, san.as_deref(), control_plane).await;
                     let _ = tls.shutdown().await;
                 }
             });
@@ -77,7 +81,7 @@ async fn handle_conn<S>(
     stream: &mut tokio_rustls::server::TlsStream<S>,
     svc: &Arc<Mutex<IngestService>>,
     peer_san: Option<&str>,
-    allow_dispatch: bool,
+    control_plane: bool,
 ) -> std::io::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -149,99 +153,70 @@ where
             }
             Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
         },
-        ("POST", "/dispatch") if allow_dispatch => {
-            // Lab-only control-plane shim: requires the shared dispatch token.
-            // Disabled entirely when no token is configured.
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                match serde_json::from_str::<DispatchRequest>(body) {
-                    Ok(r) => {
-                        let mut svc = svc.lock().await;
-                        match svc.enqueue_job(&r.agent_id, r.envelope) {
-                            Ok(()) => ("200 OK", "{\"ok\":true}".into()),
-                            Err(e) => err_response(e),
-                        }
+        // Control-plane routes: reachable only on the mTLS listener with a
+        // client cert whose SPIFFE SAN is configured via --control-plane-san.
+        ("POST", "/dispatch") if control_plane => {
+            match serde_json::from_str::<DispatchRequest>(body) {
+                Ok(r) => {
+                    let mut svc = svc.lock().await;
+                    match svc.enqueue_job(&r.agent_id, r.envelope) {
+                        Ok(()) => ("200 OK", "{\"ok\":true}".into()),
+                        Err(e) => err_response(e),
                     }
-                    Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
                 }
+                Err(_) => ("400 Bad Request", "{\"error\":\"bad_json\"}".into()),
             }
         }
-        // Control-plane read shim (lab): latest inventory snapshot per agent.
-        // Same shared-token guard as /dispatch; production replaces this with
-        // an authenticated internal channel.
-        ("GET", "/inventory") if allow_dispatch => {
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                let svc = svc.lock().await;
-                (
-                    "200 OK",
-                    serde_json::to_string(&svc.inventory_snapshots())
-                        .unwrap_or_else(|_| "[]".into()),
-                )
-            }
+        ("GET", "/inventory") if control_plane => {
+            let svc = svc.lock().await;
+            (
+                "200 OK",
+                serde_json::to_string(&svc.inventory_snapshots()).unwrap_or_else(|_| "[]".into()),
+            )
         }
-        ("GET", "/results") if allow_dispatch => {
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                let svc = svc.lock().await;
-                (
-                    "200 OK",
-                    serde_json::to_string(&svc.results()).unwrap_or_else(|_| "[]".into()),
-                )
-            }
+        ("GET", "/results") if control_plane => {
+            let svc = svc.lock().await;
+            (
+                "200 OK",
+                serde_json::to_string(&svc.results()).unwrap_or_else(|_| "[]".into()),
+            )
         }
-        // Module-rollout health counters (§11 Phase 7): same shared-token
-        // guard as /results; a rollout controller polls this to apply the
+        // Module-rollout health counters (§11 Phase 7): same control-plane
+        // gate as /results; a rollout controller polls this to apply the
         // canary error-rate halt threshold.
-        ("GET", "/module-stats") if allow_dispatch => {
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                let svc = svc.lock().await;
-                (
-                    "200 OK",
-                    serde_json::to_string(&svc.module_stats()).unwrap_or_else(|_| "[]".into()),
-                )
-            }
+        ("GET", "/module-stats") if control_plane => {
+            let svc = svc.lock().await;
+            (
+                "200 OK",
+                serde_json::to_string(&svc.module_stats()).unwrap_or_else(|_| "[]".into()),
+            )
         }
-        ("GET", "/audit") if allow_dispatch => {
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                let agent_id = headers
-                    .iter()
-                    .find(|(k, _)| k == "x-agent-id")
-                    .map(|(_, v)| v.clone());
-                match agent_id {
-                    Some(agent_id) => {
-                        let svc = svc.lock().await;
-                        (
-                            "200 OK",
-                            serde_json::to_string(svc.audit_entries(&agent_id))
-                                .unwrap_or_else(|_| "[]".into()),
-                        )
-                    }
-                    None => ("400 Bad Request", "{\"error\":\"missing_agent_id\"}".into()),
+        ("GET", "/audit") if control_plane => {
+            let agent_id = headers
+                .iter()
+                .find(|(k, _)| k == "x-agent-id")
+                .map(|(_, v)| v.clone());
+            match agent_id {
+                Some(agent_id) => {
+                    let svc = svc.lock().await;
+                    (
+                        "200 OK",
+                        serde_json::to_string(svc.audit_entries(&agent_id))
+                            .unwrap_or_else(|_| "[]".into()),
+                    )
                 }
+                None => ("400 Bad Request", "{\"error\":\"missing_agent_id\"}".into()),
             }
         }
         // Lab-only durability drill: respond, then exit the process so the
         // container restart policy brings the service back on its persisted
-        // state dir. Same shared-token guard as /dispatch; never enabled in
-        // production (no dispatch token configured there).
-        ("POST", "/admin/restart") if allow_dispatch => {
-            if !dispatch_authorized(svc, &headers).await {
-                ("403 Forbidden", "{\"error\":\"forbidden\"}".into())
-            } else {
-                tokio::spawn(async {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    std::process::exit(0);
-                });
-                ("200 OK", "{\"ok\":true}".into())
-            }
+        // state dir. Same control-plane gate as /dispatch.
+        ("POST", "/admin/restart") if control_plane => {
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                std::process::exit(0);
+            });
+            ("200 OK", "{\"ok\":true}".into())
         }
         // Scheduled telemetry push (§12): agent posts its inventory JSON on a
         // cadence; identity comes from the verified client-cert SAN.
@@ -338,23 +313,6 @@ where
     );
     stream.write_all(resp.as_bytes()).await?;
     Ok(())
-}
-
-/// Shared-token guard for the lab-only control-plane shims (`/dispatch`,
-/// `/inventory`). Fails closed when no token is configured.
-async fn dispatch_authorized(
-    svc: &Arc<Mutex<IngestService>>,
-    headers: &[(String, String)],
-) -> bool {
-    let expected = svc.lock().await.dispatch_token().map(str::to_string);
-    let presented = headers
-        .iter()
-        .find(|(k, _)| k == "x-dispatch-token")
-        .map(|(_, v)| v.clone());
-    match (&expected, &presented) {
-        (Some(exp), Some(pres)) => pki::constant_time_eq(exp.as_bytes(), pres.as_bytes()),
-        _ => false,
-    }
 }
 
 fn err_response(e: IngestError) -> (&'static str, String) {

@@ -9,12 +9,13 @@ services:
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/safe_endpoint_api
       RUST_LOG: info
-      # Agent inventory view (§12): proxy ingest's token-guarded snapshot feed.
-      # Point at the ingest ENROLL listener's /inventory once its port/CA are
-      # wired in compose; INGEST_TOKEN must equal ingest's --dispatch-token.
-      # INGEST_INVENTORY_URL: https://ingest:<enroll-port>/inventory
-      # INGEST_CA_BUNDLE: /run/secrets/ingest-ca.pem
-      # INGEST_TOKEN: ${INGEST_DISPATCH_TOKEN:-}
+      # Agent inventory view (§12) + job dispatch (§11): the API calls
+      # ingest's mTLS listener with a control-plane client cert whose SPIFFE
+      # SAN ingest authorizes via --control-plane-san.
+      # INGEST_INVENTORY_URL: https://ingest:<mtls-port>/inventory
+      # INGEST_TLS_CA: /run/secrets/ingest-ca.pem
+      # INGEST_TLS_CERT: /run/secrets/control-plane-cert.pem
+      # INGEST_TLS_KEY: /run/secrets/control-plane-key.pem
     depends_on:
       db:
         condition: service_healthy

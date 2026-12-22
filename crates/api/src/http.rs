@@ -106,16 +106,17 @@ impl ApiKeyRegistry {
     }
 }
 
-/// Optional upstream for agent inventory snapshots. The ingest service
-/// exposes `GET /inventory` behind the shared lab dispatch token; the API
-/// proxies it for `/api/inventory` and `/ui/inventory`. `None` disables the
-/// endpoints (they report "not configured" rather than failing silently).
+/// Optional upstream for agent inventory snapshots and job dispatch. The
+/// ingest service exposes these routes on its mTLS listener behind a
+/// configured control-plane SPIFFE SAN; the API's client cert carries that
+/// SAN. `None` disables the upstream (dispatch is skipped, inventory views
+/// report unconfigured).
 #[derive(Clone)]
 pub struct IngestUpstream {
-    /// Full URL of the ingest inventory endpoint.
+    /// Full URL of the ingest inventory endpoint (e.g.
+    /// `https://ingest:9444/inventory`); `/dispatch` is derived by replacing
+    /// the trailing `/inventory`.
     pub url: String,
-    /// Shared `x-dispatch-token` value (lab shim guard).
-    pub token: Option<String>,
     pub client: Client,
 }
 
@@ -818,17 +819,13 @@ async fn dispatch_via_ingest(
             "ingest inventory URL must end in /inventory".into(),
         ));
     };
-    let mut request = upstream
+    let response = upstream
         .client
         .post(dispatch_url)
         .json(&proto::DispatchRequest {
             agent_id: agent_id.to_string(),
             envelope,
-        });
-    if let Some(token) = upstream.token.as_ref() {
-        request = request.header("x-dispatch-token", token);
-    }
-    let response = request
+        })
         .send()
         .await
         .map_err(|e| HttpError::Upstream(e.to_string()))?;
@@ -1583,7 +1580,6 @@ mod tests {
         let mut st = ui_state().await;
         st.ingest_inventory = Some(IngestUpstream {
             url: serve_json(INVENTORY_JSON),
-            token: Some("lab-token".into()),
             client: Client::new(),
         });
         st

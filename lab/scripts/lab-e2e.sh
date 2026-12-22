@@ -21,6 +21,18 @@ API_URL="${API_URL:-http://api:8080}"
 pass() { echo "[PASS] $*"; }
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
+# Control-plane calls to ingest (/dispatch, /results, /audit, /inventory,
+# /module-stats, /admin/restart) go over the mTLS listener with the
+# control-plane client cert — ingest authorizes the SPIFFE SAN configured
+# via --control-plane-san. There is no shared token.
+ingest_cp() {
+  curl -fsS --noproxy '*' \
+    --cacert "$LAB/pki/ca.pem" \
+    --cert "$LAB/control-plane/client.pem" \
+    --key "$LAB/control-plane/client.key" \
+    "$@"
+}
+
 echo "[e2e] verifying signed trust material..."
 agent id --key "$LAB/agent/identity.json" >/dev/null || fail "agent identity missing"
 # quick sanity: root/policy/approvers are valid JSON
@@ -59,6 +71,36 @@ else
   curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -v -o /dev/null "https://${INGEST_HOST}:${ENROLL_PORT}/" 2>&1 || true
   fail "enroll endpoint not verified by private CA"
 fi
+
+echo "[e2e] control-plane channel: mTLS-only, SAN-gated"
+# /dispatch and the other control-plane routes exist only on the mTLS
+# listener and only for the configured control-plane SPIFFE SAN.
+set +e
+# No client cert at all -> TLS handshake must fail.
+curl --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' -sS -o /dev/null \
+  "https://${INGEST_HOST}:${MTLS_PORT}/results" >/dev/null 2>&1
+NOCP_RC=$?
+# A valid agent cert is a valid mTLS client but not a control-plane identity.
+AGENT_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/agent/client.pem" --key "$LAB/agent/client.key" \
+  -o /dev/null -w '%{http_code}' "https://${INGEST_HOST}:${MTLS_PORT}/results" 2>/dev/null)
+# The enroll listener no longer routes control-plane paths.
+ENROLL_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"agent_id":"x","envelope":{}}' "https://${INGEST_HOST}:${ENROLL_PORT}/dispatch" 2>/dev/null)
+# The real control-plane identity works.
+CP_CODE=$(curl -sS --cacert "$LAB/pki/ca.pem" --connect-timeout 5 --noproxy '*' \
+  --cert "$LAB/control-plane/client.pem" --key "$LAB/control-plane/client.key" \
+  -o /dev/null -w '%{http_code}' "https://${INGEST_HOST}:${MTLS_PORT}/results" 2>/dev/null)
+set -e
+[ $NOCP_RC -ne 0 ] && pass "control-plane route rejects missing client cert" \
+  || fail "control-plane route accepted a certless client"
+[ "$AGENT_CODE" = "404" ] && pass "agent cert cannot reach control-plane routes" \
+  || fail "agent cert reached control-plane route (HTTP $AGENT_CODE)"
+[ "$ENROLL_CODE" = "404" ] && pass "enroll listener no longer routes /dispatch" \
+  || fail "enroll listener still routes /dispatch (HTTP $ENROLL_CODE)"
+[ "$CP_CODE" = "200" ] && pass "control-plane cert reaches /results over mTLS" \
+  || fail "control-plane cert rejected on /results (HTTP $CP_CODE)"
 
 echo "[e2e] mTLS: server must require client cert"
 HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n\r\n" | openssl s_client -connect "${INGEST_HOST}:${MTLS_PORT}" -servername ingest -CAfile "$LAB/pki/ca.pem" -quiet 2>/dev/null || true)
@@ -323,11 +365,9 @@ APPROVED=$(curl -fsS \
 pass "approved mutating job $MUT_JOB_ID accepted and dispatched to ingest"
 
 echo "[e2e] agent result and signed audit upload are available from ingest"
-DISPATCH_TOKEN=$(cat "$LAB/ingest/dispatch-token")
 for i in $(seq 1 30); do
-  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  RESULTS=$(ingest_cp \
+    "https://${INGEST_HOST}:${MTLS_PORT}/results")
   if printf '%s' "$RESULTS" | jq -e --arg id "$MUT_JOB_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1; then
     pass "agent result recorded for mutating job $MUT_JOB_ID"
     break
@@ -338,10 +378,9 @@ printf '%s' "$RESULTS" | jq -e --arg id "$MUT_JOB_ID" 'any(.[]; .job_id == $id)'
   || fail "agent result missing for mutating job $MUT_JOB_ID"
 
 for i in $(seq 1 30); do
-  AUDIT=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  AUDIT=$(ingest_cp \
     -H "x-agent-id: $ENROLL_AGENT_ID" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/audit")
+    "https://${INGEST_HOST}:${MTLS_PORT}/audit")
   if printf '%s' "$AUDIT" | jq -e 'length > 0' >/dev/null 2>&1; then
     pass "ingest verified signed audit entries for $ENROLL_AGENT_ID"
     break
@@ -369,16 +408,14 @@ curl -fsS --cacert "$LAB/pki/ca.pem" \
   "https://signer:8081/sign" > "$TMP/comp-envelope.json"
 jq -n --arg agent "$ENROLL_AGENT_ID" --slurpfile envelope "$TMP/comp-envelope.json" \
   '{agent_id:$agent,envelope:$envelope[0]}' > "$TMP/comp-dispatch.json"
-curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+ingest_cp \
   -H "content-type: application/json" \
   --data-binary @"$TMP/comp-dispatch.json" \
-  "https://${INGEST_HOST}:${ENROLL_PORT}/dispatch" >/dev/null
+  "https://${INGEST_HOST}:${MTLS_PORT}/dispatch" >/dev/null
 
 for i in $(seq 1 30); do
-  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  RESULTS=$(ingest_cp \
+    "https://${INGEST_HOST}:${MTLS_PORT}/results")
   if printf '%s' "$RESULTS" | jq -e --arg id "$COMP_JOB_ID" \
     'any(.[]; .job_id == $id and .decision == "refused")' >/dev/null 2>&1; then
     pass "compromised control plane unapproved mutation was refused ($COMP_JOB_ID)"
@@ -478,9 +515,8 @@ keyctl publish-target --key "$MS_KEY" --existing /targets/targets.json \
   --ring canary --out-dir /targets >/dev/null
 
 stats_for() { # agent_id version -> "total failures"
-  curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/module-stats" \
+  ingest_cp \
+    "https://${INGEST_HOST}:${MTLS_PORT}/module-stats" \
   | jq -r --arg a "$1" --arg v "$2" \
     '[.[] | select(.agent_id==$a and .name=="labmod" and .version==$v)] | .[0] | if . == null then "0 0" else "\(.total) \(.failures)" end'
 }
@@ -602,9 +638,8 @@ PROPOSE3=$(curl -fsS \
 JOB3_ID=$(printf '%s' "$PROPOSE3" | jq -r '.job_id')
 [ -n "$JOB3_ID" ] && [ "$JOB3_ID" != "null" ] || fail "post-self-update proposal returned no job id"
 for i in $(seq 1 45); do
-  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  RESULTS=$(ingest_cp \
+    "https://${INGEST_HOST}:${MTLS_PORT}/results")
   printf '%s' "$RESULTS" | jq -e --arg id "$JOB3_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1 && break
   sleep 1
 done
@@ -662,21 +697,18 @@ pass "revoked running agent binary triggered rollback to previous build"
 
 echo "[e2e] durable ingest state: restart survival (§8 enrollment, §13 audit)"
 # Snapshot control-plane-visible state, trigger the lab-only restart shim
-# (token-guarded, same as /dispatch), and verify nothing was lost when the
+# (control-plane mTLS, same as /dispatch), and verify nothing was lost when the
 # service comes back on its persisted state dir.
-RESULTS_BEFORE=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
-  "https://${INGEST_HOST}:${ENROLL_PORT}/results" | jq 'length')
-AUDIT_BEFORE=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+RESULTS_BEFORE=$(ingest_cp \
+  "https://${INGEST_HOST}:${MTLS_PORT}/results" | jq 'length')
+AUDIT_BEFORE=$(ingest_cp \
   -H "x-agent-id: $ENROLL_AGENT_ID" \
-  "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+  "https://${INGEST_HOST}:${MTLS_PORT}/audit" | jq 'length')
 [ "$RESULTS_BEFORE" -gt 0 ] && [ "$AUDIT_BEFORE" -gt 0 ] \
   || fail "pre-restart state empty (results=$RESULTS_BEFORE audit=$AUDIT_BEFORE)"
 
-curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
-  -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/admin/restart" >/dev/null
+ingest_cp \
+  -X POST "https://${INGEST_HOST}:${MTLS_PORT}/admin/restart" >/dev/null
 
 UP=0
 for i in $(seq 1 60); do
@@ -692,13 +724,11 @@ HTTP=$(printf "GET /agent/jobs HTTP/1.1\r\nHost: ingest\r\nConnection: close\r\n
 echo "$HTTP" | grep -q '"jobs"' && pass "agent mTLS auth works after ingest restart" \
   || fail "agent cert rejected after ingest restart (enrollment state lost?)"
 
-RESULTS_AFTER=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
-  "https://${INGEST_HOST}:${ENROLL_PORT}/results" | jq 'length')
-AUDIT_AFTER=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-  -H "x-dispatch-token: $DISPATCH_TOKEN" \
+RESULTS_AFTER=$(ingest_cp \
+  "https://${INGEST_HOST}:${MTLS_PORT}/results" | jq 'length')
+AUDIT_AFTER=$(ingest_cp \
   -H "x-agent-id: $ENROLL_AGENT_ID" \
-  "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+  "https://${INGEST_HOST}:${MTLS_PORT}/audit" | jq 'length')
 [ "$RESULTS_AFTER" -ge "$RESULTS_BEFORE" ] \
   || fail "results lost across restart ($RESULTS_BEFORE -> $RESULTS_AFTER)"
 [ "$AUDIT_AFTER" -ge "$AUDIT_BEFORE" ] \
@@ -717,9 +747,8 @@ JOB2_ID=$(printf '%s' "$PROPOSE2" | jq -r '.job_id')
 [ -n "$JOB2_ID" ] && [ "$JOB2_ID" != "null" ] || fail "post-restart proposal returned no job id"
 
 for i in $(seq 1 45); do
-  RESULTS=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/results")
+  RESULTS=$(ingest_cp \
+    "https://${INGEST_HOST}:${MTLS_PORT}/results")
   if printf '%s' "$RESULTS" | jq -e --arg id "$JOB2_ID" 'any(.[]; .job_id == $id)' >/dev/null 2>&1; then
     break
   fi
@@ -730,10 +759,9 @@ printf '%s' "$RESULTS" | jq -e --arg id "$JOB2_ID" 'any(.[]; .job_id == $id)' >/
 pass "post-restart job $JOB2_ID executed and result recorded"
 
 for i in $(seq 1 45); do
-  AUDIT_NOW=$(curl -fsS --cacert "$LAB/pki/ca.pem" \
-    -H "x-dispatch-token: $DISPATCH_TOKEN" \
+  AUDIT_NOW=$(ingest_cp \
     -H "x-agent-id: $ENROLL_AGENT_ID" \
-    "https://${INGEST_HOST}:${ENROLL_PORT}/audit" | jq 'length')
+    "https://${INGEST_HOST}:${MTLS_PORT}/audit" | jq 'length')
   [ "$AUDIT_NOW" -gt "$AUDIT_AFTER" ] && break
   sleep 1
 done

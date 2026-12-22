@@ -291,48 +291,25 @@ async fn main() -> ExitCode {
         }
     }
 
-    let signer_client = match build_signer_client() {
+    let signer_client = match build_mtls_client("SIGNER") {
         Ok(client) => client,
         Err(e) => {
             eprintln!("signer tls config: {e}");
             return ExitCode::FAILURE;
         }
     };
-    // Optional ingest upstream for agent inventory snapshots (§12). The URL
-    // points at ingest's token-guarded `GET /inventory`; `INGEST_CA_BUNDLE`
-    // trusts the lab private CA when the endpoint is HTTPS.
+    // Optional ingest upstream for job dispatch and agent inventory
+    // snapshots (§11/§12). The URL points at ingest's mTLS listener
+    // (`https://ingest:9444/inventory`); `INGEST_TLS_CA/CERT/KEY` configure
+    // the control-plane client identity whose SPIFFE SAN ingest authorizes.
     let ingest_inventory = match arg("INGEST_INVENTORY_URL") {
-        Some(url) => {
-            let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5));
-            if let Some(ca_path) = arg("INGEST_CA_BUNDLE") {
-                match std::fs::read(&ca_path).and_then(|pem| {
-                    reqwest::Certificate::from_pem(&pem).map_err(std::io::Error::other)
-                }) {
-                    Ok(cert) => builder = builder.add_root_certificate(cert),
-                    Err(e) => {
-                        eprintln!("ingest ca bundle {ca_path}: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+        Some(url) => match build_mtls_client("INGEST") {
+            Ok(client) => Some(api::http::IngestUpstream { url, client }),
+            Err(e) => {
+                eprintln!("ingest tls config: {e}");
+                return ExitCode::FAILURE;
             }
-            // Token may come from an env var or a mounted file (lab dispatch
-            // token lives in the ingest state volume).
-            let token = arg("INGEST_TOKEN").or_else(|| {
-                arg("INGEST_TOKEN_FILE").and_then(|p| {
-                    std::fs::read_to_string(&p)
-                        .map(|s| s.trim().to_string())
-                        .map_err(|e| eprintln!("ingest token file {p}: {e}"))
-                        .ok()
-                })
-            });
-            match builder.build() {
-                Ok(client) => Some(api::http::IngestUpstream { url, token, client }),
-                Err(e) => {
-                    eprintln!("ingest client: {e}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
+        },
         None => None,
     };
     let state = ApiState {
@@ -396,10 +373,15 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     serde_json::from_slice(&raw).map_err(|e| format!("{path}: {e}"))
 }
 
-fn build_signer_client() -> Result<Client, String> {
-    let ca = arg("SIGNER_TLS_CA");
-    let cert = arg("SIGNER_TLS_CERT");
-    let key = arg("SIGNER_TLS_KEY");
+/// Build a reqwest client for an internal mTLS upstream. `{prefix}_TLS_CA`,
+/// `{prefix}_TLS_CERT`, `{prefix}_TLS_KEY` must be set together; when none
+/// are set a plain client is returned (plaintext upstreams only — lab HTTP
+/// endpoints such as the artifact mirror use this path through other
+/// clients, not this one).
+fn build_mtls_client(prefix: &str) -> Result<Client, String> {
+    let ca = arg(&format!("{prefix}_TLS_CA"));
+    let cert = arg(&format!("{prefix}_TLS_CERT"));
+    let key = arg(&format!("{prefix}_TLS_KEY"));
     match (ca, cert, key) {
         (None, None, None) => Client::builder().build().map_err(|e| e.to_string()),
         (Some(ca), Some(cert), Some(key)) => {
@@ -417,6 +399,8 @@ fn build_signer_client() -> Result<Client, String> {
                 .build()
                 .map_err(|e| e.to_string())
         }
-        _ => Err("SIGNER_TLS_CA, SIGNER_TLS_CERT, and SIGNER_TLS_KEY must be set together".into()),
+        _ => Err(format!(
+            "{prefix}_TLS_CA, {prefix}_TLS_CERT, and {prefix}_TLS_KEY must be set together"
+        )),
     }
 }

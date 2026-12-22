@@ -59,11 +59,13 @@ services:
       DATABASE_URL: "postgres://postgres:postgres@db:5432/safe_endpoint_api"
       NVD_SEED_PATH: "/vuln/nvd_seed.json"
       PATCH_CATALOG_PATH: "/vuln/patch_catalog.json"
-      # Agent inventory view (§12): proxy ingest's token-guarded snapshot feed
-      # on the enroll listener; token is the lab dispatch-token file.
-      INGEST_INVENTORY_URL: "https://ingest:9443/inventory"
-      INGEST_CA_BUNDLE: "/lab/pki/ca.pem"
-      INGEST_TOKEN_FILE: "/lab/ingest/dispatch-token"
+      # Agent inventory view (§12) + job dispatch (§11): the API calls
+      # ingest's mTLS listener with the control-plane client cert; ingest
+      # authorizes the SPIFFE SAN below via --control-plane-san.
+      INGEST_INVENTORY_URL: "https://ingest:9444/inventory"
+      INGEST_TLS_CA: "/lab/pki/ca.pem"
+      INGEST_TLS_CERT: "/lab/control-plane/client.pem"
+      INGEST_TLS_KEY: "/lab/control-plane/client.key"
     volumes:
       - labstate:/lab:ro
       - ../crates/api/testdata:/vuln:ro
@@ -114,15 +116,15 @@ services:
        "--bootstrap-token", "/lab/ingest/vm-token-1.json",
        "--bootstrap-token", "/lab/ingest/vm-token-2.json",
        "--bootstrap-agent", "/lab/ingest/bootstrap-agent.json",
-       "--dispatch-token-file", "/lab/ingest/dispatch-token",
+       "--control-plane-san", "spiffe://safe-endpoint.local/service/control-plane",
        "--state-dir", "/var/lib/safe-endpoint-ingest"]
     volumes:
       - labstate:/lab:ro
       # Durable ingest state (§8/§13): enrollment store, job queue, results,
       # audit chain — survives the e2e restart drill.
       - ingeststate:/var/lib/safe-endpoint-ingest
-    # mgmt so the api can proxy the token-guarded /inventory snapshot feed;
-    # agents for the mTLS/enroll listeners.
+    # mgmt so the api can reach the mTLS control-plane routes (/dispatch,
+    # /inventory); agents for the mTLS/enroll listeners.
     networks: [agents, mgmt]
     # Bound on all interfaces so VirtualBox NAT guests (10.0.2.2) can reach
     # the lab for VM acceptance runs. Lab-only; do not expose beyond the host.

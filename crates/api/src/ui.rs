@@ -425,11 +425,9 @@ async fn fetch_inventory(state: &ApiState) -> Result<Vec<serde_json::Value>, Htt
         .ingest_inventory
         .as_ref()
         .ok_or_else(|| HttpError::Upstream("inventory upstream not configured".into()))?;
-    let mut req = up.client.get(&up.url);
-    if let Some(token) = &up.token {
-        req = req.header("x-dispatch-token", token);
-    }
-    let resp = req
+    let resp = up
+        .client
+        .get(&up.url)
         .send()
         .await
         .map_err(|e| HttpError::Upstream(e.to_string()))?;

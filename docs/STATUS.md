@@ -90,7 +90,7 @@ a feature is only listed as done when an automated test exercises it.
   hash-pinned, health-checks them in wasmtime (`run` export), adopts only on
   success, rolls back to the recorded previous version on revocation, and
   reports outcomes to ingest (`POST /agent/module-report`; aggregated
-  per-(agent,module,version) counters at dispatch-token-guarded
+  per-(agent,module,version) counters at control-plane-mTLS-gated
   `GET /module-stats` for the canary error-rate halt decision). Per-module
   state persists in `{state_dir}/modules/`.
 - `.status` CLI: `agent id`, `agent verify`.
@@ -215,8 +215,8 @@ rust:1.85 to rust:1-bookworm (workspace requires ≥1.86).
   `/api/vuln/status`, `/api/policy`, `/api/inventory`). Browser auth reuses
   the API identity pipeline; `lab_auth` accepts `?principal=`/`?tenant_id=`
   query fallback. `/ui/inventory` (+ per-agent detail) proxies ingest's
-  `GET /inventory` snapshot feed via `INGEST_INVENTORY_URL`/`INGEST_TOKEN`/
-  `INGEST_CA_BUNDLE`.
+  `GET /inventory` snapshot feed via `INGEST_INVENTORY_URL` +
+  `INGEST_TLS_CA`/`INGEST_TLS_CERT`/`INGEST_TLS_KEY` (control-plane mTLS).
 - Tests: 56 lib tests, including HTTP coverage for ingestion authz,
   validation, hot-swap, the assess → propose → `awaiting_approval` flow, and
 the `/ui` + `/api` read surface.
@@ -245,8 +245,8 @@ Total workspace tests: **217** (`cargo test --workspace`).
   entries are rejected. The agent daemon uploads new entries every poll with
   a persisted `audit-upload.seq` cursor. Successful `inventory`/`vuln_assess`
   results are retained per agent as inventory snapshots, exposed read-only via
-  token-guarded `GET /inventory` on the enroll listener (lab shim; production
-  needs an authenticated internal channel).
+  `GET /inventory` on the mTLS listener, gated to configured
+  control-plane SPIFFE SANs (`--control-plane-san`).
 - Durability (`--state-dir`): every mutation write-throughs an atomic JSON
   snapshot (`persist.rs`) covering the enrollment store, cert-serial counter,
   pending job queue, results, audit heads/entries, and inventory snapshots.
@@ -255,7 +255,7 @@ Total workspace tests: **217** (`cargo test --workspace`).
   at-least-once across restart (drains are not persisted; agents dedup via
   seen-set). `module_stats` is deliberately excluded — a rolling health
   window, not evidence. Lab e2e proves restart survival end-to-end via the
-  token-guarded `POST /admin/restart` shim + container restart policy.
+  control-plane-mTLS `POST /admin/restart` shim + container restart policy.
   Limitation: full-state JSON rewrite per mutation; production hardening is a
   normalized Postgres schema like the API store.
 - Tests: 18 lib (incl. audit chain/tamper/binding, inventory snapshots,
@@ -417,7 +417,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
     ~7.6 MB (rocky9) — well under the 20 MB budget.
 - Mutating-job approvals on VMs use `keyctl forge-approval` (lab-only)
   against the simulated EdDSA approver; envelopes are signed by the lab
-  `signer` service and dispatched via the token-guarded `/dispatch` shim.
+  `signer` service and dispatched via the mTLS `/dispatch` route (control-plane
+  client cert, SAN-gated).
 - **CSR issuance/renewal acceptance (bounded lab):** `lab-e2e.sh` now proves
   the full §7.1/§8.8 path — `/enroll` issues a real rcgen-signed client cert,
   fail-closed renew probes pass (no client cert → 401, malformed CSR → 400

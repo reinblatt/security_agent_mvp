@@ -122,7 +122,7 @@ test counts.
       health-checks them in wasmtime (`run` export), adopts only on success,
       and rolls back to the recorded previous version when the running
       version is revoked. Per-module state in `{state_dir}/modules/`.
-    - Ingest `POST /agent/module-report` + dispatch-token-guarded
+    - Ingest `POST /agent/module-report` + control-plane-mTLS-gated
       `GET /module-stats` aggregate per-(agent,module,version) ok/fail
       counters for the canary error-rate halt decision.
     - `keyctl publish-target` gained `--canary-permille`/`--staged-permille`
@@ -181,7 +181,7 @@ test counts.
       ingest to an enrolled agent (decoded envelope payload verified over mTLS)
     - [x] Lab mutating MCP proposal, human approval, signer, and ingest dispatch
       - [x] Agent result and verified hybrid-signed audit-chain upload observed via
-        token-guarded ingest lab read endpoints
+        control-plane-mTLS ingest read endpoints
       - [x] Durable ingest result/audit persistence drill — `--state-dir`
         write-through JSON snapshot (enrollment store, serial counter, job
         queue, results, audit heads/entries, inventory); lab e2e restarts
