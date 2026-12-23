@@ -13,6 +13,10 @@ use thiserror::Error;
 
 /// Upper bound on an in-memory seed to bound parser work.
 pub const MAX_SEED_BYTES: usize = 16 * 1024 * 1024;
+/// Entry-count caps (CodeQL rust/unsafe-deserialization): the byte cap alone
+/// still permits ~10^5 minimal records. Real seeds stay far below these.
+const MAX_CVE_ENTRIES: usize = 100_000;
+const MAX_PATCH_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SeedError {
@@ -47,6 +51,12 @@ impl NvdSeed {
     pub fn validate(&self) -> Result<(), SeedError> {
         if self.version == 0 {
             return Err(SeedError::Invalid("version must be non-zero".into()));
+        }
+        if self.cves.len() > MAX_CVE_ENTRIES {
+            return Err(SeedError::Invalid(format!(
+                "too many CVE entries ({} > {MAX_CVE_ENTRIES})",
+                self.cves.len()
+            )));
         }
         let mut seen = BTreeSet::new();
         for cve in &self.cves {
@@ -120,6 +130,12 @@ impl PatchCatalog {
     pub fn validate(&self) -> Result<(), SeedError> {
         if self.version == 0 {
             return Err(SeedError::Invalid("version must be non-zero".into()));
+        }
+        if self.patches.len() > MAX_PATCH_ENTRIES {
+            return Err(SeedError::Invalid(format!(
+                "too many patch entries ({} > {MAX_PATCH_ENTRIES})",
+                self.patches.len()
+            )));
         }
         let mut seen = BTreeSet::new();
         for patch in &self.patches {

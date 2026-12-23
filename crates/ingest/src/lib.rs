@@ -33,6 +33,11 @@ use thiserror::Error;
 
 /// Cap on a single agent inventory push (serialized JSON bytes).
 pub const MAX_INVENTORY_BYTES: usize = 1024 * 1024;
+/// Bounds on the parsed inventory tree (CodeQL rust/unsafe-deserialization):
+/// the byte cap alone still permits ~10^5-node `Value` trees. Real inventory
+/// snapshots stay well under both limits.
+const MAX_INVENTORY_DEPTH: usize = 32;
+const MAX_INVENTORY_NODES: usize = 100_000;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum IngestError {
@@ -415,6 +420,7 @@ impl IngestService {
         if !value.is_object() {
             return Err(IngestError::BadRequest("inventory must be a JSON object"));
         }
+        check_inventory_bounds(&value)?;
         if serde_json::to_vec(&value)
             .map(|v| v.len())
             .unwrap_or(usize::MAX)
@@ -826,6 +832,33 @@ impl IngestService {
     }
 }
 
+/// Iterative depth/node budget check for parsed inventory `Value`s. serde_json
+/// already rejects nesting past 128 during parse; this enforces the tighter
+/// product limits without recursion.
+fn check_inventory_bounds(value: &serde_json::Value) -> Result<(), IngestError> {
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(value, 0)];
+    let mut nodes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        nodes += 1;
+        if nodes > MAX_INVENTORY_NODES {
+            return Err(IngestError::BadRequest("inventory too complex"));
+        }
+        if depth > MAX_INVENTORY_DEPTH {
+            return Err(IngestError::BadRequest("inventory nesting too deep"));
+        }
+        match node {
+            serde_json::Value::Array(items) => {
+                stack.extend(items.iter().map(|v| (v, depth + 1)));
+            }
+            serde_json::Value::Object(map) => {
+                stack.extend(map.values().map(|v| (v, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1104,6 +1137,23 @@ mod tests {
         assert_eq!(
             svc.record_inventory("A1", huge),
             Err(IngestError::BadRequest("inventory too large"))
+        );
+        // Node-count budget: a flat array of zeros stays under the byte cap
+        // but exceeds MAX_INVENTORY_NODES.
+        let many = serde_json::json!({"a": vec![0; MAX_INVENTORY_NODES + 1]});
+        assert_eq!(
+            svc.record_inventory("A1", many),
+            Err(IngestError::BadRequest("inventory too complex"))
+        );
+        // Depth budget.
+        let mut deep = serde_json::json!(0);
+        for _ in 0..(MAX_INVENTORY_DEPTH + 2) {
+            deep = serde_json::json!([deep]);
+        }
+        let deep = serde_json::json!({"a": deep});
+        assert_eq!(
+            svc.record_inventory("A1", deep),
+            Err(IngestError::BadRequest("inventory nesting too deep"))
         );
         assert!(svc.inventory_snapshots().is_empty());
     }
