@@ -26,6 +26,12 @@ case "$1" in
         install -d -o root -g safe-endpoint -m 0750 /etc/safe-endpoint
         install -d -o root -g safe-endpoint -m 0750 /etc/safe-endpoint/keys
 
+        # TPM access: /dev/tpmrm0 is group tss (0660) when the tpm2-tss
+        # userspace is installed. Grant the agent read/write on TPM hosts.
+        if getent group tss >/dev/null 2>&1; then
+            adduser safe-endpoint tss || true
+        fi
+
         systemctl daemon-reload || true
         ;;
     abort-upgrade|abort-remove|abort-deconfigure)

@@ -89,8 +89,8 @@ impl KeyStore for TpmKeyStore {
             attributes::ObjectAttributesBuilder,
             interface_types::algorithm::{HashingAlgorithm, PublicAlgorithm},
             structures::{
-                Digest, KeyedHashScheme, Private, Public, PublicBuilder,
-                PublicKeyedHashParameters, SensitiveData,
+                Digest, KeyedHashScheme, Private, Public, PublicBuilder, PublicKeyedHashParameters,
+                SensitiveData,
             },
             traits::{Marshall, UnMarshall},
             Context, TctiNameConf,
@@ -115,8 +115,8 @@ impl KeyStore for TpmKeyStore {
             let blob: SealedBlob = serde_json::from_str(&data).map_err(err)?;
             let private =
                 Private::try_from(hex::decode(&blob.private).map_err(err)?).map_err(err)?;
-            let public = Public::unmarshall(&hex::decode(&blob.public).map_err(err)?)
-                .map_err(err)?;
+            let public =
+                Public::unmarshall(&hex::decode(&blob.public).map_err(err)?).map_err(err)?;
             let unsealed = context
                 .execute_with_nullauth_session(|ctx| {
                     let handle = ctx.load(primary.key_handle, private, public)?;
@@ -200,8 +200,7 @@ impl KeyStore for TpmKeyStore {
             }
             #[cfg(not(unix))]
             {
-                let mut f =
-                    std::fs::File::create(&self.path).map_err(err)?;
+                let mut f = std::fs::File::create(&self.path).map_err(err)?;
                 f.write_all(data.as_bytes()).map_err(err)?;
             }
         }

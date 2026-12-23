@@ -98,6 +98,45 @@ up: Postgres databases (`safe_endpoint` ingest state, `safe_endpoint_api`),
 set). The audit-checkpoint publish dir is append-only — back it up but never
 modify it.
 
+## TPM-backed agent identity (step 5)
+
+The `.deb` agent is compiled with `tpm-keystore`: `AGENT_KEY_BACKEND=auto`
+(default) selects the TPM-sealed [`KeyStore`](../crates/crypto/src/tpm.rs) —
+the 64-byte identity seed is sealed into a TPM 2.0 sealed-data object under a
+deterministic SRK and only the sealed blob is persisted at
+`$AGENT_KEY_FILE` (0600). The seed never exists on disk in cleartext, and the
+blob is useless on any other TPM. Set `AGENT_KEY_BACKEND=file` for hosts
+without a TPM (lab/dev only).
+
+Requirements on the host:
+
+- a TPM 2.0 device (`/dev/tpmrm0`, kernel `tpm_tis`/`tpm_crb`),
+- the `safe-endpoint` user in the `tss` group (postinst does this when the
+  group exists; otherwise `usermod -aG tss safe-endpoint`), and
+- the unit must see AND be allowed the device node — `PrivateDevices=true`
+  hides it and the device cgroup denies it, so on TPM hosts install a
+  drop-in (verified on Ubuntu 24.04 + VirtualBox vTPM 2.0):
+
+  ```ini
+  # /etc/systemd/system/safe-endpoint-agent.service.d/tpm.conf
+  [Service]
+  BindPaths=/dev/tpmrm0
+  DeviceAllow=/dev/tpmrm0 rw
+  ```
+
+  (`BindPaths` keeps the rest of the private `/dev`; `DeviceAllow` opens the
+  device cgroup for that node only. If your systemd/kernel combination
+  refuses it, `PrivateDevices=false` is the weaker fallback.)
+- runtime libs ship as package dependencies (`libtss2-esys`, `libtss2-mu`,
+  `libtss2-tcti-device`).
+
+Enroll with the TPM backend once (`agent enroll --key-backend tpm`), then the
+daemon re-derives the same identity across reboots — verify with
+`agent id --key <path> --key-backend tpm` before/after a restart.
+
+PCR-bound policies (e.g. seal to measured boot state) are a documented
+extension point — the on-disk blob format does not change.
+
 ## Real-host verification (Dec 23)
 
 Installed on the VirtualBox Ubuntu 24.04 VM against the live lab stack:

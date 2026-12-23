@@ -8,9 +8,11 @@ Wants=network-online.target
 Type=simple
 User=safe-endpoint
 Group=safe-endpoint
+Environment=AGENT_KEY_BACKEND=auto
 EnvironmentFile=-/etc/safe-endpoint/agent.env
 ExecStart=/usr/bin/agent run \
     --key ${AGENT_KEY_FILE} \
+    --key-backend ${AGENT_KEY_BACKEND} \
     --trust ${AGENT_TRUST_FILE} \
     --policy ${AGENT_POLICY_FILE} \
     --approvers ${AGENT_APPROVERS_FILE} \

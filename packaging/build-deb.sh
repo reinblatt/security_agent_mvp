@@ -28,7 +28,11 @@ Version: $VERSION
 Architecture: amd64
 Maintainer: Safe Endpoint Agent <noreply@localhost>
 Installed-Size: 40000
-Depends: libc6, ca-certificates, openssl
+Depends: libc6, ca-certificates, openssl,
+ libtss2-esys-3.0.2-0 | libtss2-esys-3.0.2-0t64,
+ libtss2-mu-4.0.1-0 | libtss2-mu-4.0.1-0t64 | libtss2-mu0,
+ libtss2-tctildr0 | libtss2-tctildr0t64,
+ libtss2-tcti-device0 | libtss2-tcti-device0t64
 Section: admin
 Priority: optional
 Homepage: https://github.com/reinblatt/security_agent_mvp

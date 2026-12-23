@@ -117,10 +117,17 @@ Constraints for production key protection:
   PQ-capable HSM firmware; (c) software keys in a sealed/attested enclave.
 - Offline root ceremonies (2-of-3) are already the documented procedure —
   keep root shares offline regardless of online-key protection.
-- Agent identity: target TPM 2.0 sealing (`tss-esapi`) or OS keystore
-  (DPAPI/libsecret) behind the `KeyStore` trait. Until then, protect
-  `/var/lib/safe-endpoint/agent` with filesystem permissions and full-disk
-  encryption; a stolen state dir yields the identity key.
+- Agent identity: **implemented** — `crypto::tpm::TpmKeyStore`
+  (`tpm-keystore` feature, Linux + TPM 2.0) seals the 64-byte hybrid seed
+  into a TPM sealed-data object under a deterministic SRK; only the sealed
+  blob persists on disk. The packaged agent builds with this feature and
+  `AGENT_KEY_BACKEND=auto` selects it (see `docs/PACKAGING.md` for the
+  systemd drop-in and `tss` group requirement). `FileKeyStore`
+  (`lab-keystore`) remains for hosts without a TPM — protect
+  `/var/lib/safe-endpoint/agent` with filesystem permissions and
+  full-disk encryption there; a stolen state dir yields the identity key.
+  PCR-bound sealing (measured-boot policy) is a documented extension —
+  the blob format does not change.
 
 ## Incident: suspected control-plane compromise
 

@@ -362,10 +362,18 @@ Total workspace tests: **229** (`cargo test --workspace`).
   real Ubuntu 24.04 VM** — enroll over mTLS, job dispatch/execute/result,
   inventory telemetry, live trust refresh all verified (this caught a
   postinst ownership bug and a wrong-port env example, both fixed).
-- Known limitation: the packaged `agent` is built with default features,
-  i.e. `lab-keystore` (cleartext-seed FileKeyStore, 0600). A production
-  build must swap in a TPM/OS `KeyStore` (review step 5) or explicitly
-  accept file-keystore risk on encrypted hosts.
+- Agent key protection (review step 5, agent side): `crypto::tpm::TpmKeyStore`
+  seals the hybrid identity seed into a TPM 2.0 sealed-data object
+  (`tss-esapi`, `tpm-keystore` feature, Linux only). Verified end-to-end on
+  the VirtualBox Ubuntu 24.04 VM with vTPM 2.0: enroll → sealed blob →
+  daemon under systemd → stable agent_id across restarts → live polling +
+  inventory. Required a systemd drop-in (`BindPaths` + `DeviceAllow` for
+  `/dev/tpmrm0`) and `safe-endpoint` membership in the `tss` group — both
+  documented in `docs/PACKAGING.md` and handled by `postinst`.
+- Remaining key-protection work: server-side role keys (signer, casvc,
+  ckptsvc, ingest DB) are still files — HSM/KMS cannot yet hold hybrid
+  ML-DSA keys (see RUNBOOKS roadmap); offline root ceremonies already
+  documented.
 
 ## Scaffolded — requires lab / later phases
 
