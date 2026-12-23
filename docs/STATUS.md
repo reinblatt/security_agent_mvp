@@ -408,9 +408,13 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   tenant mismatch.
 - `crates/console` (Phase 4/5): decoded-job approval view, strict CSP, and browser
   WebAuthn assertion/attestation ceremony code are present. Assertion verification
-  and approver-set handling are implemented in the domain/crypto paths, but
-  hardware-authenticator end-to-end acceptance against a real passkey/security key
-  remains gated.
+  and approver-set handling are implemented in the domain/crypto paths.
+  **Verified live (Dec 23):** a real platform authenticator (Windows Hello,
+  `authenticatorAttachment: 'platform'` in the register ceremony) enrolled via
+  `navigator.credentials.create` → `keyctl approver-add` → signed approver-set v2
+  → agent trust-refresh adoption → browser `credentials.get` approval of a
+  `restart_service` mutation → API and agent both verified the assertion
+  (§9.3). A roaming FIDO2 security key remains untested (hardware-gated).
 - `lab/` (Phase 3/7): Docker compose, apt/dnf mirrors, planted faults, VMs.
 - ~~Not yet: `targets.json` distribution~~ **Done (Dec 21):** agents poll the
   signed `targets.json` from the mirror (`--targets-url`), verify it under
@@ -427,7 +431,8 @@ implementable in this environment (no Docker/VMs, no lab mirror/TUF distribution
   drives `TargetKind::Agent` releases; lab-e2e proves canary adopt → bad
   `/bin/false` build health-window rollback + suppression → good 1.2.0
   adopt → revoke → rollback to previous. Still not done: WebAuthn
-  end-to-end against a real authenticator,
+  end-to-end against a roaming FIDO2 security key (platform
+  authenticator verified — see console note above),
   dnf end-to-end downgrade (apt downgrade proven via snapshot repo; Rocky
   has no public snapshot archive — needs local mirror/keepcache),
   Ubuntu 24.04 SSH.

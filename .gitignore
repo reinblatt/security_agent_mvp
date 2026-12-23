@@ -11,3 +11,6 @@ lab/vm/jobid*.txt
 lab/vm/pk-*.txt
 *.deb
 lab/vm/.stage/
+
+# Local WebAuthn ceremony material (contains private signing keys)
+lab/.ceremony/

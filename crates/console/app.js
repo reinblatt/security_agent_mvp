@@ -250,7 +250,11 @@ async function register() {
       authenticatorSelection: {
         residentKey: 'required',
         userVerification: 'required',
-        requireResidentKey: true
+        requireResidentKey: true,
+        // Pin to the platform authenticator (Windows Hello / Touch ID) so
+        // password-manager WebAuthn providers (1Password etc.) don't
+        // intercept the ceremony.
+        authenticatorAttachment: 'platform'
       },
       attestation: 'none',
       timeout: 60000
