@@ -16,6 +16,9 @@ case "$1" in
         # Runtime state directories. TLS key material lives under
         # /etc/safe-endpoint/keys (root:safe-endpoint, 0750/0640) and is NOT
         # created here — install it per docs/PACKAGING.md.
+        # adduser may create /var/lib/safe-endpoint as a root-owned 0700 home
+        # dir; the service user must be able to traverse it.
+        install -d -o safe-endpoint -g safe-endpoint -m 0750 /var/lib/safe-endpoint
         for d in ingest api signer ca ckpt agent; do
             install -d -o safe-endpoint -g safe-endpoint -m 0750 \
                 "/var/lib/safe-endpoint/$d"

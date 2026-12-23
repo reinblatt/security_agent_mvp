@@ -76,6 +76,16 @@ start services in dependency order (casvc → signer → ckptsvc → ingest → 
 → agent). Agent hosts restore their state dir before starting the unit; the
 audit chain is verified on open and will refuse to start on tamper.
 
+## Policy version currency
+
+Job envelopes carry `policy_version`/`trust_version` stamps from the API
+(`POLICY_VERSION`/`TRUST_VERSION` env, default 1). An agent refuses any job
+whose `policy_version` is **lower** than its adopted policy version
+(fail-closed). After publishing a new signed policy, bump `POLICY_VERSION`
+on the API to match before dispatching — otherwise every job is refused
+`policy_denied` fleet-wide. Verified live: an agent on policy v2 refused a
+v1-stamped job and accepted the same job once the API stamped v2.
+
 ## Monitoring
 
 - Liveness: `GET /healthz` on ingest (mTLS listener), signer, casvc, ckptsvc,

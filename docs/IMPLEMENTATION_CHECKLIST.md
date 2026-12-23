@@ -261,9 +261,10 @@ test counts.
   units, env-file config, `postinst` system user — `packaging/` +
   `docs/PACKAGING.md`; units pass `systemd-analyze verify`
 - [x] Backup/restore + monitoring runbooks (`docs/RUNBOOKS.md`)
-- [ ] Install the .deb on a real Debian/Ubuntu host and bring the stack up
-  with production (non-lab) config — requires PKI/trust provisioning per
-  PACKAGING.md; not yet exercised outside the lab compose stack
+- [x] Install the .deb on a real Debian-family host: Ubuntu 24.04 VM —
+  postinst/user/units verified, agent enrolled over mTLS, executed a
+  dispatched job, live trust refresh worked (caught + fixed postinst
+  ownership bug and wrong-port env example)
 - [ ] Key protection (review step 5): TPM/OS-backed `KeyStore` for agent
   identity; HSM/KMS evaluation blocked on ML-DSA support — see RUNBOOKS.md
   "Key protection status and roadmap"

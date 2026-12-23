@@ -357,8 +357,15 @@ Total workspace tests: **229** (`cargo test --workspace`).
   `docs/RUNBOOKS.md` gained Backup/restore, Monitoring, and a key-protection
   status/roadmap section (HSM/KMS cannot yet hold hybrid ML-DSA keys;
   `KeyStore` seam awaits TPM/OS implementation).
-- Verified: `systemd-analyze verify` clean on all units; .deb builds in the
-  packaging Dockerfile (release binaries + dpkg-deb).
+- Verified: `systemd-analyze verify` clean; .deb builds in Docker; all
+  binaries execute from the extracted package; **installed and run on a
+  real Ubuntu 24.04 VM** — enroll over mTLS, job dispatch/execute/result,
+  inventory telemetry, live trust refresh all verified (this caught a
+  postinst ownership bug and a wrong-port env example, both fixed).
+- Known limitation: the packaged `agent` is built with default features,
+  i.e. `lab-keystore` (cleartext-seed FileKeyStore, 0600). A production
+  build must swap in a TPM/OS `KeyStore` (review step 5) or explicitly
+  accept file-keystore risk on encrypted hosts.
 
 ## Scaffolded — requires lab / later phases
 

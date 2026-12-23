@@ -98,6 +98,18 @@ up: Postgres databases (`safe_endpoint` ingest state, `safe_endpoint_api`),
 set). The audit-checkpoint publish dir is append-only — back it up but never
 modify it.
 
+## Real-host verification (Dec 23)
+
+Installed on the VirtualBox Ubuntu 24.04 VM against the live lab stack:
+`dpkg -i` clean, postinst created the `safe-endpoint` user, unit enabled,
+`agent enroll` over mTLS → cert issued by casvc, daemon polled/heartbeat/
+reported inventory, live trust refresh adopted policy v2, an
+`inventory` job dispatched via the API executed on the VM and returned a
+real result. The run caught two real bugs, both fixed: postinst left
+`/var/lib/safe-endpoint` root-owned `0700` (service user couldn't
+traverse — now `install -d`'d to `safe-endpoint:0750`), and the agent env
+example pointed at the enroll port 9443 instead of the mTLS port 9444.
+
 ## Monitoring
 
 - `GET /healthz` on every service (ingest mTLS listener, signer, casvc,
