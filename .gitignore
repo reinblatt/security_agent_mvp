@@ -9,3 +9,4 @@ lab/vm/pkg/
 lab/vm/vm-agent.tar
 lab/vm/jobid*.txt
 lab/vm/pk-*.txt
+*.deb
