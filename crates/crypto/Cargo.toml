@@ -19,9 +19,15 @@ ml-dsa.workspace = true
 p256.workspace = true
 ciborium.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tss-esapi = { version = "7", optional = true }
+
 [features]
 default = []
 prod-hybrid-required = []
 # Cleartext-seed file keystore for lab/dev only. Disabled in release builds;
 # agents must then supply a TPM/OS-backed KeyStore (Phase 9).
 lab-keystore = []
+# TPM 2.0 sealed-data KeyStore backed by tss-esapi (Linux only; requires
+# libtss2 at build/runtime and a TPM device at runtime).
+tpm-keystore = ["dep:tss-esapi"]

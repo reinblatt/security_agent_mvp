@@ -46,9 +46,20 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// Parse `--key-backend auto|file|tpm` (§6.2 key protection). Absent → Auto.
+fn key_backend_arg(args: &[String]) -> Result<agent::KeyBackend, ExitCode> {
+    match arg_value(args, "--key-backend") {
+        None => Ok(agent::KeyBackend::Auto),
+        Some(s) => agent::KeyBackend::parse(&s).ok_or_else(|| {
+            eprintln!("invalid --key-backend '{s}' (expected auto|file|tpm)");
+            usage()
+        }),
+    }
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage:");
-    eprintln!("  agent id     --key <identity.json>");
+    eprintln!("  agent id     --key <identity.json> [--key-backend auto|file|tpm]");
     eprintln!("  agent verify --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --env <env> --envelope <envelope.json> [--seen <file>] [--audit <file>] [--now <unix>]");
     eprintln!("  agent run    --key <identity.json> --trust <root.json> --policy <policy.signed.json> --approvers <approvers.signed.json> --state-dir <dir> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tls-cert <client.pem> --tls-key <client.key> [--pin <hex>]... [--pin-file <file>] [--env <env>] [--poll-secs <n>] [--targets-url <url>] [--update-secs <n>]");
     eprintln!("  agent enroll --key <identity.json> --ingest-addr <host:port> --server-name <dns> --ca <ca.pem> --tenant-id <id> --token <tok> | --token-file <file> --tls-key-out <key.pem> --tls-cert-out <cert.pem> [--pin <hex>]... [--pin-file <file>] [--hostname <h>] [--os <os>] [--machine-id-hash <hex>]");
@@ -78,7 +89,12 @@ fn main() -> ExitCode {
     let Some(key_path) = arg_value(&args, "--key") else {
         return usage();
     };
-    let identity = match agent::load_identity_key(std::path::Path::new(&key_path)) {
+    let backend = match key_backend_arg(&args) {
+        Ok(b) => b,
+        Err(c) => return c,
+    };
+    let identity = match agent::load_identity_key_backend(std::path::Path::new(&key_path), backend)
+    {
         Ok(k) => k,
         Err(e) => {
             eprintln!("load identity: {e}");
@@ -157,8 +173,13 @@ fn run_daemon(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let backend = match key_backend_arg(args) {
+        Ok(b) => b,
+        Err(c) => return c,
+    };
     let cfg = agent::daemon::DaemonConfig {
         key_path: key_path.into(),
+        key_backend: backend,
         trust_path: trust.into(),
         policy_path: policy.into(),
         approvers_path: approvers.into(),
@@ -342,7 +363,12 @@ fn enroll(args: &[String]) -> ExitCode {
         Err(c) => return c,
     };
 
-    let identity = match agent::load_identity_key(std::path::Path::new(&key_path)) {
+    let backend = match key_backend_arg(args) {
+        Ok(b) => b,
+        Err(c) => return c,
+    };
+    let identity = match agent::load_identity_key_backend(std::path::Path::new(&key_path), backend)
+    {
         Ok(k) => k,
         Err(e) => {
             eprintln!("load identity: {e}");

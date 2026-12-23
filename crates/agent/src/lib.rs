@@ -22,13 +22,65 @@ pub use acceptance::{evaluate, AcceptanceContext, AcceptedJob, Refusal};
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord};
 pub use identity::agent_id;
 
-/// Load (or create) the agent identity key. With the default `lab-keystore`
-/// feature this is the cleartext [`crypto::FileKeyStore`]; builds without the
-/// feature fail closed until a TPM/OS-backed `KeyStore` lands (Phase 9).
+/// Which [`crypto::KeyStore`] backs the agent identity key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyBackend {
+    /// Prefer the TPM-sealed store when compiled in (`tpm-keystore`), else the
+    /// file store when `lab-keystore` is compiled in, else fail closed.
+    #[default]
+    Auto,
+    /// Cleartext seed file — lab/dev only (`lab-keystore` feature).
+    File,
+    /// TPM 2.0 sealed-data store — Linux + `tpm-keystore` feature only.
+    Tpm,
+}
+
+impl KeyBackend {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "file" => Some(Self::File),
+            "tpm" => Some(Self::Tpm),
+            _ => None,
+        }
+    }
+}
+
+/// Load (or create) the agent identity key via [`KeyBackend::Auto`].
 pub fn load_identity_key(path: &std::path::Path) -> Result<crypto::HybridSecretKey, String> {
+    load_identity_key_backend(path, KeyBackend::Auto)
+}
+
+/// Load (or create) the agent identity key with an explicit backend choice.
+/// Fails closed when the requested backend is not compiled in.
+pub fn load_identity_key_backend(
+    path: &std::path::Path,
+    backend: KeyBackend,
+) -> Result<crypto::HybridSecretKey, String> {
+    use crypto::KeyStore;
+    let want_tpm = match backend {
+        KeyBackend::Tpm => true,
+        KeyBackend::File => false,
+        KeyBackend::Auto => cfg!(all(feature = "tpm-keystore", target_os = "linux")),
+    };
+    if want_tpm {
+        #[cfg(all(feature = "tpm-keystore", target_os = "linux"))]
+        {
+            return crypto::tpm::TpmKeyStore::new(path)
+                .load_or_create()
+                .map_err(|e| e.to_string());
+        }
+        #[cfg(not(all(feature = "tpm-keystore", target_os = "linux")))]
+        {
+            let _ = path;
+            return Err(
+                "key-backend tpm requested but agent was built without tpm-keystore (linux only)"
+                    .into(),
+            );
+        }
+    }
     #[cfg(feature = "lab-keystore")]
     {
-        use crypto::KeyStore;
         crypto::FileKeyStore::new(path)
             .load_or_create()
             .map_err(|e| e.to_string())

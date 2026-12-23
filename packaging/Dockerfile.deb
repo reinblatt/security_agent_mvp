@@ -10,11 +10,12 @@
 
 FROM rust:1-bookworm AS builder
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev ca-certificates cmake clang make \
+    pkg-config libssl-dev libtss2-dev ca-certificates cmake clang make \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cargo build --release -p api -p ingest -p signer -p casvc -p ckptsvc -p keyctl -p agent
+RUN cargo build --release -p api -p ingest -p signer -p casvc -p ckptsvc -p keyctl \
+ && cargo build --release -p agent --features agent/tpm-keystore
 
 FROM debian:13.8-slim AS packager
 ARG VERSION=0.1.0

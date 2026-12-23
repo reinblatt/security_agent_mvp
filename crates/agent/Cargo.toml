@@ -43,6 +43,8 @@ default = ["lab-keystore"]
 # Cleartext-seed FileKeyStore for lab/dev. Release builds should disable this
 # and provide a TPM/OS-backed KeyStore (Phase 9).
 lab-keystore = ["crypto/lab-keystore"]
+# TPM 2.0 sealed-data KeyStore (Linux only; needs libtss2 at runtime).
+tpm-keystore = ["crypto/tpm-keystore"]
 
 
 [dev-dependencies]

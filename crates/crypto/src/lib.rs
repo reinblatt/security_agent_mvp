@@ -8,6 +8,8 @@
 //! v1 signing is hybrid **Ed25519 + ML-DSA-65**; both must verify (§6.1).
 
 pub mod attestation;
+#[cfg(all(feature = "tpm-keystore", target_os = "linux"))]
+pub mod tpm;
 
 use ed25519_dalek::{
     Signature as Ed25519Signature, Signer as EdSigner, SigningKey as Ed25519SigningKey,

@@ -23,7 +23,10 @@ use trust::{ApproverSet, PolicyBundle, Trust};
 #[derive(Clone, Debug)]
 pub struct DaemonConfig {
     /// Hybrid identity key file (0600). Created on first boot if absent.
+    /// With `KeyBackend::Tpm` this path holds the TPM-sealed blob instead.
     pub key_path: PathBuf,
+    /// Which KeyStore backs `key_path` (§6.2 key protection).
+    pub key_backend: crate::KeyBackend,
     /// Signed root metadata (`root.json`).
     pub trust_path: PathBuf,
     /// Signed policy bundle (`policy.signed.json`).
@@ -115,7 +118,7 @@ fn write_secret_file(path: &Path, contents: &str) -> std::io::Result<()> {
 /// Fails closed: any missing or unverifiable input is an error, never a
 /// default.
 pub fn load_material(cfg: &DaemonConfig) -> std::io::Result<DaemonMaterial> {
-    let identity = crate::load_identity_key(&cfg.key_path)
+    let identity = crate::load_identity_key_backend(&cfg.key_path, cfg.key_backend)
         .map_err(|e| std::io::Error::other(format!("identity: {e}")))?;
     let agent_id = crate::agent_id(&identity.public_key());
 
