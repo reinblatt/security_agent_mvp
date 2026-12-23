@@ -158,10 +158,13 @@ test counts.
   - [x] End-to-end vulnerability to proposed patch flow: `/vuln/assess`
     returns per-candidate `apply_patch` proposals; HTTP test drives
     assess → propose → `awaiting_approval` (`vuln_assess_to_apply_patch_proposal_flow`)
-- [ ] Phase 9 — VM/TPM/Shirudo
-  - [ ] Ubuntu/Debian/Rocky VM acceptance topology
-  - [ ] Snapshot/reboot/rollback acceptance
-  - [ ] TPM KeyStore
+- [~] Phase 9 — VM/TPM/Shirudo
+  - [~] Ubuntu/Debian/Rocky VM acceptance topology (Ubuntu 24.04 + Debian 12
+    + Rocky 9 guests verified; .deb install on Ubuntu 24.04)
+  - [~] Snapshot/reboot/rollback acceptance (Debian 12 + Rocky 9 + Ubuntu
+    24.04 power-cycle verified; dnf downgrade still needs artifact source)
+  - [x] TPM KeyStore (agent identity; vTPM 2.0 verified — see Packaging
+    section above)
   - [ ] Real Shirudo enforcement/attestation
 - [ ] Phase 10 — external review
   - [ ] External security review
@@ -265,8 +268,13 @@ test counts.
   postinst/user/units verified, agent enrolled over mTLS, executed a
   dispatched job, live trust refresh worked (caught + fixed postinst
   ownership bug and wrong-port env example)
-- [ ] Key protection (review step 5): TPM/OS-backed `KeyStore` for agent
-  identity; HSM/KMS evaluation blocked on ML-DSA support — see RUNBOOKS.md
+- [x] Key protection (review step 5, agent side): `crypto::tpm::TpmKeyStore`
+  seals the 64-byte hybrid identity seed into a TPM 2.0 sealed-data object
+  under a deterministic Owner-hierarchy SRK; verified end-to-end on a
+  VirtualBox vTPM 2.0 Ubuntu 24.04 guest (seal → unseal → stable agent_id →
+  enroll → systemd daemon). `.deb` agent builds with `tpm-keystore`;
+  `AGENT_KEY_BACKEND=auto|file|tpm`. Server-side role keys remain files —
+  HSM/KMS evaluation blocked on ML-DSA support — see RUNBOOKS.md
   "Key protection status and roadmap"
 
 ## Resume handoff — December 19, 2026

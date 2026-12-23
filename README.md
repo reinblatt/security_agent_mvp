@@ -98,6 +98,7 @@ covers.
 For real deployments see [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) (root key
 ceremony, rotations, revocation, incident response) and
 [`docs/STATUS.md`](docs/STATUS.md) for exactly what is implemented and verified.
+External reviewers should start at [`docs/EXTERNAL_REVIEW.md`](docs/EXTERNAL_REVIEW.md).
 
 ## Development
 
