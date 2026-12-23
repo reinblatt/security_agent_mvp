@@ -344,6 +344,22 @@ Total workspace tests: **229** (`cargo test --workspace`).
 - Minimal async JSON client for `/agent/*` routes.
 - Tests: 3 transport unit + 3 transport handshake + 1 HTTP integration.
 
+### `packaging/` — Debian package + systemd units
+- `safe-endpoint-agent` .deb ships all seven binaries, six hardened systemd
+  units (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`,
+  `RestrictAddressFamilies`, per-service `ReadWritePaths`), env-file config
+  pattern (`/etc/safe-endpoint/<svc>.env`), and a `postinst` creating the
+  `safe-endpoint` system user + state dirs.
+- `packaging/Dockerfile.deb` builds the .deb reproducibly in Docker;
+  `packaging/build-deb.sh` assembles from prebuilt binaries via `dpkg-deb`.
+- `docs/PACKAGING.md` covers build, first-time PKI/trust provisioning,
+  agent enrollment, repeatable-flag drop-ins, backups, and monitoring.
+  `docs/RUNBOOKS.md` gained Backup/restore, Monitoring, and a key-protection
+  status/roadmap section (HSM/KMS cannot yet hold hybrid ML-DSA keys;
+  `KeyStore` seam awaits TPM/OS implementation).
+- Verified: `systemd-analyze verify` clean on all units; .deb builds in the
+  packaging Dockerfile (release binaries + dpkg-deb).
+
 ## Scaffolded — requires lab / later phases
 
 These crates and directories are placeholders or partially implemented; they

@@ -253,6 +253,21 @@ test counts.
 - [x] API↔signer mTLS certificate enforcement
 - [x] Rocky/Debian VM provisioning and snapshot restore smoke
 
+## Packaging (review step 7)
+
+- [x] Root `README.md` (problem, architecture, quickstart, repo map) and
+  `LICENSE-MIT` / `LICENSE-APACHE` (workspace declares MIT OR Apache-2.0)
+- [x] `safe-endpoint-agent` .deb: all seven binaries, six hardened systemd
+  units, env-file config, `postinst` system user — `packaging/` +
+  `docs/PACKAGING.md`; units pass `systemd-analyze verify`
+- [x] Backup/restore + monitoring runbooks (`docs/RUNBOOKS.md`)
+- [ ] Install the .deb on a real Debian/Ubuntu host and bring the stack up
+  with production (non-lab) config — requires PKI/trust provisioning per
+  PACKAGING.md; not yet exercised outside the lab compose stack
+- [ ] Key protection (review step 5): TPM/OS-backed `KeyStore` for agent
+  identity; HSM/KMS evaluation blocked on ML-DSA support — see RUNBOOKS.md
+  "Key protection status and roadmap"
+
 ## Resume handoff — December 19, 2026
 
 - CI lint/lab-up and CodeQL pass on commit `90d250d`

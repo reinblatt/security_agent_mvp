@@ -1,0 +1,50 @@
+[Unit]
+Description=Safe Endpoint Agent - ingest service (agent-facing mTLS)
+Documentation=https://github.com/reinblatt/security_agent_mvp
+After=network-online.target
+Wants=network-online.target
+# ingest stores state in Postgres; start ordering is best-effort only.
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=safe-endpoint
+Group=safe-endpoint
+EnvironmentFile=-/etc/safe-endpoint/ingest.env
+ExecStart=/usr/bin/ingest \
+    --enroll-addr ${INGEST_ENROLL_ADDR} \
+    --mtls-addr ${INGEST_MTLS_ADDR} \
+    --cert ${INGEST_TLS_CERT} \
+    --key ${INGEST_TLS_KEY} \
+    --client-ca ${INGEST_CLIENT_CA} \
+    --database-url ${INGEST_DATABASE_URL} \
+    --ca-url ${INGEST_CA_URL} \
+    --ca-tls-ca ${INGEST_CA_TLS_CA} \
+    --ca-tls-cert ${INGEST_CA_TLS_CERT} \
+    --ca-tls-key ${INGEST_CA_TLS_KEY} \
+    --control-plane-san ${INGEST_CONTROL_PLANE_SAN} \
+    --checkpoint-url ${INGEST_CHECKPOINT_URL} \
+    --checkpoint-tls-ca ${INGEST_CHECKPOINT_TLS_CA} \
+    --checkpoint-tls-cert ${INGEST_CHECKPOINT_TLS_CERT} \
+    --checkpoint-tls-key ${INGEST_CHECKPOINT_TLS_KEY} \
+    --checkpoint-secs ${INGEST_CHECKPOINT_SECS}
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/safe-endpoint/ingest
+
+[Install]
+WantedBy=multi-user.target

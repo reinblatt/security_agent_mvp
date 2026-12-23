@@ -1,0 +1,7 @@
+# Shell scripts and systemd units must keep LF line endings — CRLF breaks
+# shebangs in Linux containers and confuses systemd parsers.
+*.sh        text eol=lf
+*.service   text eol=lf
+postinst    text eol=lf
+prerm       text eol=lf
+*.env.example text eol=lf

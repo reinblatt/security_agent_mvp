@@ -1,0 +1,39 @@
+[Unit]
+Description=Safe Endpoint Agent - certificate authority service (mTLS)
+Documentation=https://github.com/reinblatt/security_agent_mvp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safe-endpoint
+Group=safe-endpoint
+EnvironmentFile=-/etc/safe-endpoint/casvc.env
+ExecStart=/usr/bin/casvc \
+    --addr ${CASVC_ADDR} \
+    --ca-cert ${CASVC_CA_CERT} \
+    --ca-key ${CASVC_CA_KEY} \
+    --cert ${CASVC_TLS_CERT} \
+    --key ${CASVC_TLS_KEY} \
+    --client-ca ${CASVC_CLIENT_CA} \
+    --client-san ${CASVC_CLIENT_SAN} \
+    --trust-domain ${CASVC_TRUST_DOMAIN}
+Restart=on-failure
+RestartSec=5
+
+# Hardening — this unit holds the CA private key; keep it off agent networks.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/safe-endpoint/ca
+
+[Install]
+WantedBy=multi-user.target

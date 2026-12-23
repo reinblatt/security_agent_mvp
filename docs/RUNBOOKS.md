@@ -58,6 +58,60 @@ Operational procedures for Safe Endpoint Agent. All key ceremonies involving roo
 2. Agents treat revoked target as rollback/deny per rollout policy.
 3. Confirm fleet status via ingest telemetry and audit checkpoints.
 
+## Backup and restore
+
+What must be backed up, and how often:
+
+| Data | Location | Notes |
+|---|---|---|
+| Ingest state | Postgres `ingest_state` | Full-state JSON snapshot; PITR or nightly dump suffices |
+| API state | Postgres `safe_endpoint_api` | Jobs, grants, audit metadata |
+| Private PKI + role keys | `/etc/safe-endpoint/pki`, `/etc/safe-endpoint/keys` | CA key, role seed files — **highest sensitivity**; encrypt at rest, restrict to offline/HSM where possible |
+| Signed trust docs | `/etc/safe-endpoint/trust` | root/policy/approvers — also published to the mirror |
+| Agent state | `/var/lib/safe-endpoint/agent` per host | Identity key, TLS cert, audit chain, replay set, adopted trust docs |
+| Checkpoint publish dir | ckptsvc `--publish-dir` | Append-only; back up but NEVER modify or delete entries |
+
+Restore: reinstall package → restore `/etc/safe-endpoint` → restore DB →
+start services in dependency order (casvc → signer → ckptsvc → ingest → api
+→ agent). Agent hosts restore their state dir before starting the unit; the
+audit chain is verified on open and will refuse to start on tamper.
+
+## Monitoring
+
+- Liveness: `GET /healthz` on ingest (mTLS listener), signer, casvc, ckptsvc,
+  api. Agents have no inbound port — alert on missing `/agent/inventory` and
+  `/agent/module-report` heartbeats per enrolled agent.
+- Audit: `checkpoint_versions` per tenant must advance every
+  `INGEST_CHECKPOINT_SECS`; a stalled tenant means ckptsvc or ingest is down.
+  Auditors fetch signed checkpoints from the mirror and verify with
+  `keyctl checkpoint-verify`.
+- Security signals: ingest logs enrollment/renew/dispatch refusals; repeated
+  `bad_signature`/`replay` audit entries on an agent indicate probing or a
+  stolen envelope; alert on admin revocations.
+- Capacity: `pending_jobs` queue depth (jobs persist until agent ack),
+  Postgres `ingest_state` row size growth.
+
+## Key protection status and roadmap
+
+Current state: role keys and the CA key are files on disk (`0600`,
+service-user readable). The `crypto::KeyStore` trait is the seam for
+protected agent identity storage; `FileKeyStore` is lab-only
+(`lab-keystore` feature) and excluded from release builds.
+
+Constraints for production key protection:
+
+- The signature scheme is **hybrid Ed25519 + ML-DSA-65**. Most HSMs and
+  cloud KMS offerings do not yet support ML-DSA, so an HSM cannot hold the
+  full hybrid key directly. Options: (a) split custody — HSM/KMS holds
+  Ed25519, ML-DSA share stays offline with threshold ceremony; (b) wait for
+  PQ-capable HSM firmware; (c) software keys in a sealed/attested enclave.
+- Offline root ceremonies (2-of-3) are already the documented procedure —
+  keep root shares offline regardless of online-key protection.
+- Agent identity: target TPM 2.0 sealing (`tss-esapi`) or OS keystore
+  (DPAPI/libsecret) behind the `KeyStore` trait. Until then, protect
+  `/var/lib/safe-endpoint/agent` with filesystem permissions and full-disk
+  encryption; a stolen state dir yields the identity key.
+
 ## Incident: suspected control-plane compromise
 
 1. Assume API/DB/signer host may be hostile; do not trust console approval state.

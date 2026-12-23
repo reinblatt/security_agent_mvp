@@ -1,0 +1,36 @@
+[Unit]
+Description=Safe Endpoint Agent - job signing service (mTLS)
+Documentation=https://github.com/reinblatt/security_agent_mvp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safe-endpoint
+Group=safe-endpoint
+EnvironmentFile=-/etc/safe-endpoint/signer.env
+ExecStart=/usr/bin/signer serve \
+    --addr ${SIGNER_ADDR} \
+    --key ${SIGNER_KEY_FILE} \
+    --tls-cert ${SIGNER_TLS_CERT} \
+    --tls-key ${SIGNER_TLS_KEY} \
+    --client-ca ${SIGNER_CLIENT_CA}
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/safe-endpoint/signer
+
+[Install]
+WantedBy=multi-user.target

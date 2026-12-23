@@ -1,0 +1,28 @@
+# Reproducible .deb build: compiles release binaries, then assembles the
+# package with dpkg-deb inside a Debian runtime.
+#
+#   docker build -f packaging/Dockerfile.deb -t safe-endpoint-deb .
+#   docker create --name debout safe-endpoint-deb
+#   docker cp debout:/out/safe-endpoint-agent_*.deb .
+#   docker rm debout
+#
+# VERSION is a build arg (default 0.1.0).
+
+FROM rust:1-bookworm AS builder
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev ca-certificates cmake clang make \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cargo build --release -p api -p ingest -p signer -p casvc -p ckptsvc -p keyctl -p agent
+
+FROM debian:13.8-slim AS packager
+ARG VERSION=0.1.0
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    dpkg-dev ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/release /binaries
+COPY packaging /packaging
+RUN chmod +x /packaging/build-deb.sh /packaging/debian/postinst \
+ && mkdir -p /out \
+ && /packaging/build-deb.sh /binaries "${VERSION}" "/out/safe-endpoint-agent_${VERSION}_amd64.deb"

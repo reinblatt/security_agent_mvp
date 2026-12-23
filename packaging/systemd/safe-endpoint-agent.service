@@ -1,0 +1,52 @@
+[Unit]
+Description=Safe Endpoint Agent - endpoint daemon
+Documentation=https://github.com/reinblatt/security_agent_mvp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safe-endpoint
+Group=safe-endpoint
+EnvironmentFile=-/etc/safe-endpoint/agent.env
+ExecStart=/usr/bin/agent run \
+    --key ${AGENT_KEY_FILE} \
+    --trust ${AGENT_TRUST_FILE} \
+    --policy ${AGENT_POLICY_FILE} \
+    --approvers ${AGENT_APPROVERS_FILE} \
+    --state-dir ${AGENT_STATE_DIR} \
+    --ingest-addr ${AGENT_INGEST_ADDR} \
+    --server-name ${AGENT_SERVER_NAME} \
+    --ca ${AGENT_CA_FILE} \
+    --tls-cert ${AGENT_TLS_CERT} \
+    --tls-key ${AGENT_TLS_KEY} \
+    --pin-file ${AGENT_PIN_FILE} \
+    --env ${AGENT_ENV} \
+    --targets-url ${AGENT_TARGETS_URL} \
+    --trust-url ${AGENT_TRUST_URL} \
+    --trust-secs ${AGENT_TRUST_SECS} \
+    --update-secs ${AGENT_UPDATE_SECS} \
+    --inventory-secs ${AGENT_INVENTORY_SECS} \
+    --poll-secs ${AGENT_POLL_SECS}
+Restart=on-failure
+RestartSec=10
+# Agent identity keys live under /var/lib/safe-endpoint/agent (0600).
+
+# Hardening — the agent holds a signing identity; deny everything it does not need.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Agent actions may need to restart services / read package state; keep the
+# filesystem mostly read-only but allow the state dir.
+ReadWritePaths=/var/lib/safe-endpoint/agent
+
+[Install]
+WantedBy=multi-user.target
