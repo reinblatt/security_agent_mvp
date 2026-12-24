@@ -350,10 +350,13 @@ impl IngestService {
         if report.job_id.is_empty() {
             return Err(IngestError::BadRequest("missing job_id"));
         }
-        if let Some(owner) = self.job_agents.get(&report.job_id) {
-            if owner != agent_id {
-                return Err(IngestError::IdentityMismatch);
-            }
+        // Every legitimate result answers a dispatched job: `job_agents`
+        // maps job_id -> owning agent and is persisted, so an id absent here
+        // was never queued — reject rather than record a forged result.
+        match self.job_agents.get(&report.job_id) {
+            Some(owner) if owner == agent_id => {}
+            Some(_) => return Err(IngestError::IdentityMismatch),
+            None => return Err(IngestError::BadRequest("unknown job_id")),
         }
         // Keep the newest successful inventory payload per agent for the
         // control-plane inventory view (§12). `vuln_assess` returns the same
@@ -740,6 +743,15 @@ impl IngestService {
         if req.agent_id.is_empty() || req.tenant_id.is_empty() || req.csr_pem.is_empty() {
             return Err(IngestError::BadRequest("missing required field"));
         }
+        // §8.3: agent_id is derived from the identity public keys, never
+        // chosen. Verify the claim before issuing anything — otherwise a
+        // token holder could squat arbitrary agent ids (or bind a cert to an
+        // identity that does not match the id the control plane expects).
+        let identity = hybrid_identity_from_hex(&req.identity_ed25519, &req.identity_ml_dsa)
+            .ok_or(IngestError::BadRequest("invalid identity keys"))?;
+        if crypto::agent_id(&identity) != req.agent_id {
+            return Err(IngestError::BadRequest("agent_id does not match identity keys"));
+        }
         let serial_num = self.alloc_serial();
         let serial_hex = format!("{serial_num:016x}");
         // tenant_id here equals the token's: `store.enroll` rejects mismatches.
@@ -832,6 +844,22 @@ impl IngestService {
     }
 }
 
+/// Rebuild the agent's hybrid identity public key from the hex fields of an
+/// [`EnrollmentRequest`]. Both keys must be present and well-formed — the
+/// agent_id derivation (§8.3) and audit verification (§13) both depend on
+/// them, so enrollment fails closed without them.
+fn hybrid_identity_from_hex(
+    ed25519_hex: &str,
+    ml_dsa_hex: &str,
+) -> Option<crypto::HybridPublicKey> {
+    let ed = hex::decode(ed25519_hex).ok()?;
+    let ml = hex::decode(ml_dsa_hex).ok()?;
+    Some(crypto::HybridPublicKey {
+        ed25519: crypto::Ed25519PublicKey::from_bytes(&ed).ok()?,
+        ml_dsa: crypto::MlDsa65PublicKey::from_bytes(&ml).ok()?,
+    })
+}
+
 /// Iterative depth/node budget check for parsed inventory `Value`s. serde_json
 /// already rejects nesting past 128 during parse; this enforces the tighter
 /// product limits without recursion.
@@ -871,17 +899,35 @@ mod tests {
     use super::*;
     use pki::{generate_token, EnrollmentTokenRecord};
 
-    fn req(token: &str, agent_id: &str) -> EnrollmentRequest {
+    /// Deterministic test identity: the same label always derives the same
+    /// agent_id, so tests can enroll "A1" twice and hit AgentAlreadyEnrolled.
+    fn test_identity(label: &str) -> crypto::HybridSecretKey {
+        let ed_seed = crypto::sha256(format!("ingest-test-ed:{label}").as_bytes());
+        let ml_seed = crypto::sha256(format!("ingest-test-ml:{label}").as_bytes());
+        crypto::HybridSecretKey::from_seeds(&ed_seed, &ml_seed)
+    }
+
+    /// The agent_id `crypto::agent_id` derives for `label`'s identity.
+    fn aid(label: &str) -> String {
+        crypto::agent_id(&test_identity(label).public_key())
+    }
+
+    /// Enrollment request for `label`'s deterministic identity — `agent_id`
+    /// is always the derived value, as §8.3 requires.
+    fn req(token: &str, label: &str) -> EnrollmentRequest {
+        let key = test_identity(label);
+        let public = key.public_key();
+        let agent_id = aid(label);
         EnrollmentRequest {
             token: token.to_string(),
-            agent_id: agent_id.to_string(),
+            agent_id: agent_id.clone(),
             tenant_id: "t1".to_string(),
-            csr_pem: pki::generate_client_csr(agent_id).unwrap().0,
+            csr_pem: pki::generate_client_csr(&agent_id).unwrap().0,
             hostname: "h".to_string(),
             os: "linux".to_string(),
             machine_id_hash: "m".to_string(),
-            identity_ed25519: String::new(),
-            identity_ml_dsa: String::new(),
+            identity_ed25519: hex::encode(public.ed25519.to_bytes()),
+            identity_ml_dsa: hex::encode(public.ml_dsa.to_bytes()),
         }
     }
 
@@ -902,7 +948,7 @@ mod tests {
             &token, "t1", "prod", 1, 1000, "admin",
         ));
         let resp = svc.enroll(&req(&token, "A1"), 900).unwrap();
-        assert_eq!(resp.agent_id, "A1");
+        assert_eq!(resp.agent_id, aid("A1"));
         assert_eq!(resp.env, "prod");
         assert_eq!(resp.trust_bundle, "trust-bundle");
         assert!(resp.cert_chain_pem.contains("BEGIN CERTIFICATE"));
@@ -943,7 +989,7 @@ mod tests {
             &t1, "t1", "prod", 1, 1000, "admin",
         ));
         svc.enroll(&req(&t1, "A1"), 900).unwrap();
-        let csr = pki::generate_client_csr("A1").unwrap().0;
+        let csr = pki::generate_client_csr(&aid("A1")).unwrap().0;
 
         let err = svc
             .renew(
@@ -965,13 +1011,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, IngestError::Unauthenticated);
 
+        let san1 = format!(
+            "spiffe://safe-endpoint.local/tenant/t1/agent/{}",
+            aid("A1")
+        );
         let ok = svc
             .renew(
-                Some("spiffe://safe-endpoint.local/tenant/t1/agent/A1"),
+                Some(san1.as_str()),
                 &RenewRequest { csr_pem: csr },
             )
             .unwrap();
-        assert_eq!(ok.agent_id, "A1");
+        assert_eq!(ok.agent_id, aid("A1"));
         assert!(ok.cert_chain_pem.contains("BEGIN CERTIFICATE"));
     }
 
@@ -1013,20 +1063,21 @@ mod tests {
     #[test]
     fn job_queue_dispatch_and_result_binding() {
         let mut svc = enrolled_service();
+        let a1 = aid("A1");
         let env = envelope_for("job-1");
-        svc.enqueue_job("A1", env.clone()).unwrap();
+        svc.enqueue_job(&a1, env.clone()).unwrap();
 
         // Unknown agent cannot receive jobs.
         assert!(svc.enqueue_job("NOPE", env.clone()).is_err());
 
-        let pending = svc.pending_jobs("A1");
+        let pending = svc.pending_jobs(&a1);
         assert_eq!(pending.len(), 1);
         // Not drained: redelivery until the agent's result acks the job.
-        assert_eq!(svc.pending_jobs("A1").len(), 1);
+        assert_eq!(svc.pending_jobs(&a1).len(), 1);
 
         // Result from the owning agent is accepted and acks the queue entry.
         svc.record_result(
-            "A1",
+            &a1,
             JobResultReport {
                 job_id: "job-1".into(),
                 action: proto::Action::Inventory,
@@ -1037,13 +1088,29 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(svc.pending_jobs("A1").is_empty());
+        assert!(svc.pending_jobs(&a1).is_empty());
         assert_eq!(svc.result_for("job-1").unwrap().decision, "succeeded");
+
+        // A result for a job that was never dispatched is rejected.
+        let err = svc
+            .record_result(
+                &a1,
+                JobResultReport {
+                    job_id: "job-never".into(),
+                    action: proto::Action::Inventory,
+                    decision: "succeeded".into(),
+                    reason: None,
+                    result_digest: None,
+                    result: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, IngestError::BadRequest("unknown job_id"));
 
         // A different agent cannot report on A1's job.
         let err = svc
             .record_result(
-                "A2",
+                &aid("A2"),
                 JobResultReport {
                     job_id: "job-1".into(),
                     action: proto::Action::Inventory,
@@ -1074,53 +1141,85 @@ mod tests {
         }
     }
 
+    /// Insert an enrollment record directly (no cert issuance needed for
+    /// queue/result paths) so `enqueue_job` accepts the agent.
+    fn insert_test_agent(svc: &mut IngestService, label: &str) {
+        svc.insert_agent(pki::EnrollmentRecord {
+            agent_id: aid(label),
+            tenant_id: "t1".into(),
+            env: "prod".into(),
+            hostname: "h".into(),
+            os: "linux".into(),
+            machine_id_hash: "m".into(),
+            cert_serial: "1".into(),
+            revoked: false,
+            identity_ed25519: String::new(),
+            identity_ml_dsa: String::new(),
+        });
+    }
+
     #[test]
     fn inventory_snapshot_tracks_latest_success_per_agent() {
         let mut svc = IngestService::new("bundle");
+        insert_test_agent(&mut svc, "A1");
+        insert_test_agent(&mut svc, "A2");
+        let a1 = aid("A1");
+        // Results are only accepted for dispatched jobs.
+        for (agent, job) in [
+            (&a1, "j-fail"),
+            (&a1, "j-1"),
+            (&aid("A2"), "j-2"),
+            (&a1, "j-3"),
+        ] {
+            svc.enqueue_job(agent, envelope_for(job)).unwrap();
+        }
         assert!(svc.inventory_snapshots().is_empty());
 
         // Failed results never become snapshots.
-        svc.record_result("A1", inventory_report("j-fail", "failed"))
+        svc.record_result(&a1, inventory_report("j-fail", "failed"))
             .unwrap();
         assert!(svc.inventory_snapshots().is_empty());
 
-        svc.record_result("A1", inventory_report("j-1", "succeeded"))
+        svc.record_result(&a1, inventory_report("j-1", "succeeded"))
             .unwrap();
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].agent_id, "A1");
+        assert_eq!(snaps[0].agent_id, a1);
         assert_eq!(snaps[0].job_id.as_deref(), Some("j-1"));
         assert_eq!(snaps[0].action, "inventory");
 
         // A newer success replaces the snapshot for that agent only.
-        svc.record_result("A2", inventory_report("j-2", "succeeded"))
+        svc.record_result(&aid("A2"), inventory_report("j-2", "succeeded"))
             .unwrap();
-        svc.record_result("A1", inventory_report("j-3", "succeeded"))
+        svc.record_result(&a1, inventory_report("j-3", "succeeded"))
             .unwrap();
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps.len(), 2);
-        let a1 = snaps.iter().find(|s| s.agent_id == "A1").unwrap();
-        assert_eq!(a1.job_id.as_deref(), Some("j-3"));
+        let a1s = snaps.iter().find(|s| s.agent_id == a1).unwrap();
+        assert_eq!(a1s.job_id.as_deref(), Some("j-3"));
     }
 
     #[test]
     fn record_inventory_stores_telemetry_snapshot() {
         let mut svc = IngestService::new("bundle");
+        insert_test_agent(&mut svc, "A1");
+        let a1 = aid("A1");
         let inv = serde_json::json!({
             "os": {"pretty_name": "Debian 12"},
             "packages": [{"name": "bash", "version": "5.2.15"}],
             "listening_ports": [], "users": [], "services": []
         });
-        svc.record_inventory("A1", inv.clone()).unwrap();
+        svc.record_inventory(&a1, inv.clone()).unwrap();
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps.len(), 1);
-        assert_eq!(snaps[0].agent_id, "A1");
+        assert_eq!(snaps[0].agent_id, a1);
         assert_eq!(snaps[0].job_id, None);
         assert_eq!(snaps[0].action, "telemetry");
         assert_eq!(snaps[0].result, inv);
 
+        svc.enqueue_job(&a1, envelope_for("j-9")).unwrap();
         // A telemetry push and a job result both count; newest wins.
-        svc.record_result("A1", inventory_report("j-9", "succeeded"))
+        svc.record_result(&a1, inventory_report("j-9", "succeeded"))
             .unwrap();
         let snaps = svc.inventory_snapshots();
         assert_eq!(snaps[0].job_id.as_deref(), Some("j-9"));
@@ -1166,10 +1265,9 @@ mod tests {
             &t1, "t1", "prod", 1, 1000, "admin",
         ));
         svc.enroll(&req(&t1, "A1"), 900).unwrap();
-        assert!(svc.reset_agent("A1"));
-        let err = svc
-            .authenticate_client(Some("spiffe://example.com/tenant/t1/agent/A1"))
-            .unwrap_err();
+        assert!(svc.reset_agent(&aid("A1")));
+        let san = format!("spiffe://example.com/tenant/t1/agent/{}", aid("A1"));
+        let err = svc.authenticate_client(Some(san.as_str())).unwrap_err();
         assert_eq!(err, IngestError::IdentityMismatch);
     }
 
@@ -1199,20 +1297,20 @@ mod tests {
 
         // The minted token enrolls a new agent through the normal path.
         svc.enroll(&req(&token, "A2"), 1001).unwrap();
-        let san2 = pki::agent_san_uri("safe-endpoint.local", "t1", "A2");
-        assert_eq!(svc.authenticate_client(Some(&san2)).unwrap().agent_id, "A2");
+        let san2 = pki::agent_san_uri("safe-endpoint.local", "t1", &aid("A2"));
+        assert_eq!(svc.authenticate_client(Some(&san2)).unwrap().agent_id, aid("A2"));
 
         // Revocation cuts the agent off: auth, dispatch, renew all refuse.
-        svc.revoke_agent("A2").unwrap();
+        svc.revoke_agent(&aid("A2")).unwrap();
         assert!(svc.authenticate_client(Some(&san2)).is_err());
-        assert!(svc.enqueue_job("A2", envelope_for("job-r1")).is_err());
+        assert!(svc.enqueue_job(&aid("A2"), envelope_for("job-r1")).is_err());
         assert!(svc.revoke_agent("NOPE").is_err());
 
         // The admin listing reflects both agents and the revocation.
         let agents = svc.list_agents();
         assert_eq!(agents.len(), 2);
-        assert!(agents.iter().any(|a| a.agent_id == "A2" && a.revoked));
-        assert!(agents.iter().any(|a| a.agent_id == "A1" && !a.revoked));
+        assert!(agents.iter().any(|a| a.agent_id == aid("A2") && a.revoked));
+        assert!(agents.iter().any(|a| a.agent_id == aid("A1") && !a.revoked));
     }
 
     // ---- §13 audit upload ----

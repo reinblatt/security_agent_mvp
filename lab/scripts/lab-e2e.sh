@@ -230,12 +230,18 @@ set -e
 # The plaintext enrollment token must have been single-use: a second enroll
 # with the same token must fail. A real CSR is required — issuance happens
 # before the token is consumed, so a bad CSR would fail for the wrong reason.
+# §8.3: agent_id must match the identity keys, so derive a fresh identity.
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
   -keyout "$TMP/re.key" -subj "/CN=re-enroll" -out "$TMP/re.csr" >/dev/null 2>&1
 CSR_PEM=$(cat "$TMP/re.csr")
+agent id --key "$TMP/re-id.json" > "$TMP/re-id.txt"
+RE_AID=$(sed -n 's/^agent_id: //p' "$TMP/re-id.txt")
+RE_ED=$(sed -n 's/^identity_ed25519: //p' "$TMP/re-id.txt")
+RE_ML=$(sed -n 's/^identity_ml_dsa: //p' "$TMP/re-id.txt")
 set +e
-ENROLL_RC=$(jq -n --arg tok "$(cat "$LAB/ingest/enroll-agent-token")" --arg aid "${ENROLL_AGENT_ID}X" --arg csr "$CSR_PEM" \
-  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m"}' \
+ENROLL_RC=$(jq -n --arg tok "$(cat "$LAB/ingest/enroll-agent-token")" --arg aid "$RE_AID" --arg csr "$CSR_PEM" \
+    --arg ed "$RE_ED" --arg ml "$RE_ML" \
+  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m", identity_ed25519:$ed, identity_ml_dsa:$ml}' \
   | curl -s -o "$TMP/re-enroll.out" -w "%{http_code}" --cacert "$LAB/pki/ca.pem" \
       -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/enroll" -H "content-type: application/json" --data-binary @-)
 set -e
@@ -763,12 +769,18 @@ NEW_TOKEN=$(printf '%s' "$TOKEN_RESP" | jq -r '.token')
   && pass "admin created enrollment token via API" \
   || fail "token creation returned no token: $TOKEN_RESP"
 
-ADMIN_AID="ADMINAGENT01"
+# §8.3: agent_id is derived from the identity keys — mint a throwaway
+# identity and send its derived id + pubkeys.
+agent id --key "$TMP/adm-id.json" > "$TMP/adm-id.txt"
+ADMIN_AID=$(sed -n 's/^agent_id: //p' "$TMP/adm-id.txt")
+ADM_ED=$(sed -n 's/^identity_ed25519: //p' "$TMP/adm-id.txt")
+ADM_ML=$(sed -n 's/^identity_ml_dsa: //p' "$TMP/adm-id.txt")
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
   -keyout "$TMP/adm.key" -subj "/CN=admin-agent" -out "$TMP/adm.csr" >/dev/null 2>&1
 CSR_PEM=$(cat "$TMP/adm.csr")
 ENROLL_OUT=$(jq -n --arg tok "$NEW_TOKEN" --arg aid "$ADMIN_AID" --arg csr "$CSR_PEM" \
-  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m"}' \
+    --arg ed "$ADM_ED" --arg ml "$ADM_ML" \
+  '{token:$tok, agent_id:$aid, tenant_id:"tenant-a", csr_pem:$csr, hostname:"h", os:"linux", machine_id_hash:"m", identity_ed25519:$ed, identity_ml_dsa:$ml}' \
   | curl -fsS --cacert "$LAB/pki/ca.pem" \
       -X POST "https://${INGEST_HOST}:${ENROLL_PORT}/enroll" -H "content-type: application/json" --data-binary @-)
 # cert_chain_pem is leaf+CA; the client cert file needs the leaf only.

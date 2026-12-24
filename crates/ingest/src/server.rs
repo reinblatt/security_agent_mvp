@@ -110,7 +110,15 @@ async fn serve_loop(
         let acceptor = acceptor.clone();
         let shared = shared.clone();
         tokio::spawn(async move {
-            let Ok(tls) = acceptor.accept(stream).await else {
+            // Bound the TLS handshake too: header_read_timeout only starts
+            // after accept, so a stalled handshake would otherwise pin the
+            // task (and its socket) indefinitely.
+            let Ok(Ok(tls)) = tokio::time::timeout(
+                HEADER_READ_TIMEOUT,
+                acceptor.accept(stream),
+            )
+            .await
+            else {
                 return;
             };
             let peer = PeerSan(if extract_peer {

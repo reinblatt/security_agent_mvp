@@ -565,6 +565,43 @@ pub fn verify_webauthn_approval(
     verify_webauthn_assertion(key, &assertion, &expected)
 }
 
+// ---------------------------------------------------------------------------
+// Agent identity derivation (§8.3)
+// ---------------------------------------------------------------------------
+
+const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// `agent_id = base32(SHA-256(ed25519_pub || ml_dsa_pub))[..26]`, RFC 4648
+/// base32 uppercase unpadded. Single source of truth: the agent derives its
+/// own id with this, and ingest re-derives it at enrollment to bind the
+/// claimed `agent_id` to the presented identity keys.
+pub fn agent_id(public: &HybridPublicKey) -> String {
+    let mut material = Vec::with_capacity(32 + public.ml_dsa.to_bytes().len());
+    material.extend_from_slice(&public.ed25519.to_bytes());
+    material.extend_from_slice(&public.ml_dsa.to_bytes());
+    base32_encode(&sha256(&material))[..26].to_string()
+}
+
+fn base32_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() * 8).div_ceil(5));
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in data {
+        buffer = (buffer << 8) | byte as u32;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((buffer >> bits) & 0x1f) as usize;
+            out.push(BASE32_ALPHABET[idx] as char);
+        }
+    }
+    if bits > 0 {
+        let idx = ((buffer << (5 - bits)) & 0x1f) as usize;
+        out.push(BASE32_ALPHABET[idx] as char);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +677,28 @@ mod tests {
             pk.verify_hybrid(b"m", &dup),
             Err(CryptoError::DuplicateAlgorithm(_))
         ));
+    }
+
+    #[test]
+    fn base32_rfc4648_vectors() {
+        assert_eq!(base32_encode(b""), "");
+        assert_eq!(base32_encode(b"f"), "MY");
+        assert_eq!(base32_encode(b"fo"), "MZXQ");
+        assert_eq!(base32_encode(b"foo"), "MZXW6");
+        assert_eq!(base32_encode(b"foob"), "MZXW6YQ");
+        assert_eq!(base32_encode(b"fooba"), "MZXW6YTB");
+        assert_eq!(base32_encode(b"foobar"), "MZXW6YTBOI");
+    }
+
+    #[test]
+    fn agent_id_derived_from_identity_key() {
+        let k = HybridSecretKey::generate();
+        let id = agent_id(&k.public_key());
+        assert_eq!(id.len(), 26);
+        assert!(id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+        // Same public key -> same id; different key -> different id.
+        assert_eq!(id, agent_id(&k.public_key()));
+        assert_ne!(id, agent_id(&HybridSecretKey::generate().public_key()));
     }
 
     #[test]

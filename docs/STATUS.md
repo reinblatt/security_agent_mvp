@@ -286,6 +286,14 @@ Total workspace tests: **229** (`cargo test --workspace`).
   revocation) but sign via `casvc` over mTLS (`--ca-url`/`--ca-tls-*`,
   `ingest-ca-client` identity). The embedded `CaIssuer` remains for tests;
   the CA key is not mounted on the ingest container.
+- §8.3 hardening (external-review pass): `/enroll` re-derives `agent_id`
+  from the presented `identity_ed25519`/`identity_ml_dsa` pubkeys via the
+  shared `crypto::agent_id` (single implementation used by both agent and
+  ingest) and rejects mismatches — a token holder can no longer claim an
+  arbitrary agent id. `POST /agent/result` only accepts results for
+  job_ids present in the persisted `job_agents` dispatch map owned by the
+  caller's SAN identity (forged/foreign results → 400/401). TLS handshake
+  is bounded by the same 10s timeout as header reads (slow-loris).
 - HTTP handlers: `/enroll`, `/agent/renew`, `/agent/jobs`, `/agent/result`,
   `/agent/audit`, `/agent/inventory`; identity for mTLS routes derived only
   from verified client-cert SPIFFE SAN. `POST /agent/inventory` (§12) accepts

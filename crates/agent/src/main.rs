@@ -109,6 +109,9 @@ fn main() -> ExitCode {
             println!("agent_id: {agent_id}");
             println!("ed25519_key_id: {}", pk.ed25519.key_id());
             println!("ml_dsa_key_id: {}", pk.ml_dsa.key_id());
+            // §8.3: enroll binds agent_id to these identity pubkeys.
+            println!("identity_ed25519: {}", hex::encode(pk.ed25519.to_bytes()));
+            println!("identity_ml_dsa: {}", hex::encode(pk.ml_dsa.to_bytes()));
             ExitCode::SUCCESS
         }
         "verify" => verify(&args, identity),

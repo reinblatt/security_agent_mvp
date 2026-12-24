@@ -209,7 +209,12 @@ async fn enroll_then_mtls_renew_and_jobs() {
     fs::create_dir_all(&dir).unwrap();
     make_ca(&dir, "ca", "test-ca");
     make_server_cert(&dir, "ca", "server", "localhost");
-    let uri = agent_san_uri("example.com", "tenant-a", "AGENT1");
+    // §8.3: agent_id is derived from the identity keys — generate them first
+    // so the SAN, CSR, and enroll body all carry the derived id.
+    let identity = crypto::HybridSecretKey::generate();
+    let pubkey = identity.public_key();
+    let agent_id = crypto::agent_id(&pubkey);
+    let uri = agent_san_uri("example.com", "tenant-a", &agent_id);
     make_client_cert(&dir, "ca", "client", &uri);
 
     let mut svc = IngestService::new("trust-bundle-pem");
@@ -270,11 +275,22 @@ async fn enroll_then_mtls_renew_and_jobs() {
             .with_root_certificates(roots.clone())
             .with_no_client_auth(),
     );
-    let (csr_pem, _tls_key) = pki::generate_client_csr("AGENT1").unwrap();
-    let body = format!("{{\"token\":\"{}\",\"agent_id\":\"AGENT1\",\"tenant_id\":\"tenant-a\",\"csr_pem\":{},\"hostname\":\"h\",\"os\":\"linux\",\"machine_id_hash\":\"m\"}}", token, serde_json::to_string(&csr_pem).unwrap());
+    let (csr_pem, _tls_key) = pki::generate_client_csr(&agent_id).unwrap();
+    let body = serde_json::json!({
+        "token": token,
+        "agent_id": agent_id,
+        "tenant_id": "tenant-a",
+        "csr_pem": csr_pem,
+        "hostname": "h",
+        "os": "linux",
+        "machine_id_hash": "m",
+        "identity_ed25519": hex::encode(pubkey.ed25519.to_bytes()),
+        "identity_ml_dsa": hex::encode(pubkey.ml_dsa.to_bytes()),
+    })
+    .to_string();
     let (status, resp) = http_post(enroll_addr, noauth.clone(), "/enroll", &body).await;
     assert!(status.contains("200"), "{status} {resp}");
-    assert!(resp.contains("\"agent_id\":\"AGENT1\""));
+    assert!(resp.contains(&format!("\"agent_id\":\"{agent_id}\"")));
     assert!(resp.contains("\"env\":\"prod\""));
     assert!(resp.contains("cert_chain_pem"));
 
