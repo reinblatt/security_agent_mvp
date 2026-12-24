@@ -349,7 +349,9 @@ Total workspace tests: **229** (`cargo test --workspace`).
 ### `agent` — mTLS transport/client (§7)
 - Fail-closed transport config: private root only, TLS 1.3 only, aws-lc-rs,
   `X25519MLKEM768` preferred, SPKI pin verifier, client cert required.
-- Minimal async JSON client for `/agent/*` routes.
+- Minimal async JSON client for `/agent/*` routes; every request is bounded
+  (8 MiB response cap, 30 s overall deadline) so a stalled or hostile peer
+  cannot pin or exhaust the daemon (external-review hardening).
 - Tests: 3 transport unit + 3 transport handshake + 1 HTTP integration.
 
 ### `packaging/` — Debian package + systemd units
