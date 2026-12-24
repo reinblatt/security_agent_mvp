@@ -3,9 +3,16 @@ use rustls::pki_types::ServerName;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+
+/// Cap on a single HTTP response body. Job lists and API replies are small
+/// JSON documents; anything larger is a broken or hostile peer.
+const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+/// Overall per-request deadline covering connect + handshake + exchange.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct HttpResponse {
@@ -83,6 +90,17 @@ impl AgentClient {
         path: &str,
         body: Option<&str>,
     ) -> std::io::Result<HttpResponse> {
+        tokio::time::timeout(REQUEST_TIMEOUT, self.request_inner(method, path, body))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "request timed out"))?
+    }
+
+    async fn request_inner(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> std::io::Result<HttpResponse> {
         let stream = TcpStream::connect(&self.addr).await?;
         let mut tls = self
             .connector
@@ -102,8 +120,18 @@ impl AgentClient {
             req.push_str("\r\n");
         }
         tls.write_all(req.as_bytes()).await?;
+        // Bounded read: one byte past the cap proves the body was oversized.
         let mut out = Vec::new();
-        tls.read_to_end(&mut out).await?;
+        let n = (&mut tls)
+            .take(MAX_RESPONSE_BYTES + 1)
+            .read_to_end(&mut out)
+            .await?;
+        if n as u64 > MAX_RESPONSE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "response body exceeds cap",
+            ));
+        }
         let text = String::from_utf8_lossy(&out).to_string();
         let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
         let status = head

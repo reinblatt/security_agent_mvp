@@ -524,6 +524,11 @@ where
         if !rest.is_empty() {
             out.extend_from_slice(rest);
             rest.clear();
+            // `rest` is drained into `out` each pass, so capping `rest`
+            // alone would not bound the line — cap the accumulator itself.
+            if out.len() > MAX_HEAD_BYTES {
+                return Err(FetchError::Malformed("chunk header line too large".into()));
+            }
         }
         let mut tmp = [0u8; 1024];
         let n = stream
@@ -653,6 +658,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(got, body);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_chunk_header_line_fails() {
+        // Regression: the chunk-size line buffer must be bounded — a peer
+        // that never terminates the line must not grow memory without limit.
+        let release = release_for(b"x");
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        raw.extend(std::iter::repeat_n(b'A', MAX_HEAD_BYTES + 4096));
+        let (base, server) = serve(vec![raw]);
+        let meta = meta_with_base(Some(base));
+        let err = ArtifactFetcher::default()
+            .fetch(None, &meta, &release)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FetchError::Malformed(_)), "{err:?}");
         server.join().unwrap();
     }
 
