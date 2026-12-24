@@ -71,7 +71,10 @@ jobs:
       - name: Build and run bounded lab acceptance
         run: |
           docker compose version
-          docker compose -f lab/compose.lab.yml build init agent-ubuntu-staging
+          # Build the shared lab image first so downstream Dockerfiles can
+          # resolve safe-endpoint-lab:local as a local BuildKit source image.
+          docker compose -f lab/compose.lab.yml build init
+          docker compose -f lab/compose.lab.yml build agent-ubuntu-staging
           docker compose -f lab/compose.lab.yml up -d db init ingest signer api agent-enroll agent-ubuntu-staging mirror
           docker compose -f lab/compose.lab.yml up --abort-on-container-exit --exit-code-from test-runner test-runner
 
